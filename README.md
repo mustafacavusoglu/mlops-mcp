@@ -32,6 +32,7 @@ Kendi kodumuz yok, bakımı yapılacak bir sunucu da yok.
 - [Neler yapılabilir](#neler-yapılabilir)
 - [Araçlar](#araçlar)
 - [Erişilebilen kaynaklar](#erişilebilen-kaynaklar)
+  - [Yeni veya özel (custom) bir kaynak eklemek](#yeni-veya-özel-custom-bir-kaynak-eklemek)
 - [Kurulum (her küme için)](#kurulum-her-küme-için)
 - [Token](#token)
 - [LiteLLM'e ekleme](#litellme-ekleme)
@@ -57,7 +58,7 @@ Birbirinden bağımsız katmanlar var. Biri hatalı olsa bile diğerleri yazmay�
 | 6 | **Ağ** | NetworkPolicy yalnız OpenShift router'ını ve (aynı kümedeyse) LiteLLM namespace'ini içeri alır. Route'ta IP allowlist ve hız sınırı var, TLS uçtan uca (reencrypt + service-ca). Metrics portu (9090) dışarı açık değil. | Template + Route template |
 | 7 | **Pod sertleştirme** | non-root, `readOnlyRootFilesystem`, tüm capability'ler düşürülmüş, `seccomp: RuntimeDefault`, imaj digest ile sabit. OpenShift `restricted-v2` SCC ile çalışır. | Template |
 
-Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (203 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
+Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (211 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
 
 ## Neler yapılabilir
 
@@ -136,13 +137,60 @@ Kümede kurulu olmayan gruplar (örneğin Ray) zararsızdır, kural boşta kalı
 | `serviceaccounts/token` | Token üretme |
 | Tüm yazma fiilleri | Salt-okunur |
 
-**Yeni bir kaynak eklemek için:** Template'teki `…-reader` ClusterRole'üne bir kural ekleyin. Yalnız `get, list, watch` fiillerini verin, `resources: ["*"]` kullanmayın. Ardından template'i yeniden uygulayın. Örnek:
+### Yeni veya özel (custom) bir kaynak eklemek
+
+MCP sunucusunda ya da LiteLLM'de değişiklik gerekmez. `resources_get` ve `resources_list` her türü okuyabilir; neyin okunacağını yalnız reader rolü belirler. Kural eklenmeden önce istek `… is forbidden` hatası alır, eklendikten sonra çalışır.
+
+**1. Grup ve çoğul adı bulun:**
+
+```bash
+oc api-resources | grep -i modeldeployment
+# NAME               SHORTNAMES   APIVERSION             NAMESPACED   KIND
+# modeldeployments   mdep         mlops.example.com/v1   true         ModelDeployment
+```
+
+Kuralda kullanılacak değerler:
+
+- `apiGroups`: `mlops.example.com` (APIVERSION'daki `/v1`'den önceki kısım)
+- `resources`: `modeldeployments` (NAME sütunu, çoğul ve küçük harf)
+
+**2. Yetkiyi verin. İki yol var:**
+
+**a) Her kümede gerekiyorsa, template'e ekleyin.** `deploy/mlops-mcp.template.yaml` içindeki `…-reader` ClusterRole'üne kuralı yazın, sonra template'i her kümeye yeniden uygulayın:
 
 ```yaml
-- apiGroups: [monitoring.coreos.com]
-  resources: [servicemonitors, prometheusrules]
+- apiGroups: [mlops.example.com]
+  resources: [modeldeployments]
   verbs: [get, list, watch]
 ```
+
+**b) Yalnız bazı kümelerde varsa, ayrı bir dosya kullanın.** Template'e dokunmadan [deploy/extra/read-custom-resources.example.yaml](deploy/extra/read-custom-resources.example.yaml) dosyasını kopyalayıp `apiGroups`/`resources` alanlarını doldurun. Dosyada küçük bir ClusterRole ve onu reader'a bağlayan bir ClusterRoleBinding var.
+
+```bash
+cp deploy/extra/read-custom-resources.example.yaml deploy/extra/read-modeldeployments.yaml
+# apiGroups / resources alanlarını düzenleyin; metadata.name'i her ek dosyada farklı yapın
+oc apply -f deploy/extra/read-modeldeployments.yaml
+```
+
+**3. Doğrulayın:**
+
+```bash
+SA=system:serviceaccount:mlops-mcp:mlops-mcp-reader
+oc auth can-i list   modeldeployments.mlops.example.com --as $SA -A   # yes
+oc auth can-i delete modeldeployments.mlops.example.com --as $SA -A   # no
+```
+
+Ardından modele sorun ("prod'daki ModelDeployment'ları listele"). Model `resources_list` aracını `apiVersion: mlops.example.com/v1`, `kind: ModelDeployment` ile çağırır.
+
+**Kurallar:**
+
+- **Fiiller:** Yalnız `get`, `list`, `watch`.
+- **`resources: ["*"]` yazmayın:** Alt kaynakları (`exec`, `proxy`, `attach` gibi) da açar. Kaynakları tek tek yazın.
+- **Gizli veri taşıyan türleri eklemeyin:** Parola, token veya özel anahtar taşıyan türleri (Secret benzeri CRD'ler) eklemeyin. Gerekirse `EXTRA_DENIED_RESOURCES` ile sunucuda da engelleyin.
+- **Engel listesini kontrol edin:** Eklediğiniz tür `EXTRA_DENIED_RESOURCES` içinde olmamalı, yoksa sunucu yine reddeder.
+- **Yetkiyi kaldırmak:** `oc delete -f deploy/extra/<dosya>.yaml` çalıştırın. Etkisi anında başlar, pod'u yeniden başlatmak gerekmez.
+
+Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, `deploy/extra` dosyasıyla açılıyor ve `test/e2e.py` ile kontrol ediliyor.
 
 ## Kurulum (her küme için)
 
@@ -150,6 +198,7 @@ Kümede kurulu olmayan gruplar (örneğin Ray) zararsızdır, kural boşta kalı
 
 - Her kümede `cluster-admin` yetkisi. Template bir ClusterRole ve ClusterRoleBinding oluşturuyor.
 - `oc` CLI.
+- **İmaj build almak gerekmez.** Upstream hazır imaj yayınlıyor: `quay.io/containers/kubernetes_mcp_server`. İmaj UBI9-minimal tabanlı, non-root (UID 65532) ve amd64 ile arm64 için çok mimarili. Template bu imajı olduğu gibi kullanır. Kümeye özgü her şey (ayarlar, TLS, yetkiler) Template parametrelerinden, ConfigMap'ten ve Secret'tan gelir, imajın içinde kümeye özel hiçbir şey yok. Bu yüzden tek imaj tüm kümelerde çalışır.
 - Kapalı ağ için imaj iç registry'ye aynalanmalı. Digest değişmez:
 
   ```bash
@@ -468,7 +517,7 @@ oc auth can-i list pods --as $SA -A                         # yes
 ```bash
 ./test/kind/up.sh       # kümeler + template + sahte veri + port-forward (localhost:18441-18443)
 ./test/litellm/up.sh    # LiteLLM v1.113.5 + Postgres, 3 MCP sunucusu kayıtlı (127.0.0.1:14000)
-python3 test/e2e.py     # 202 kontrol (+1: --llm)
+python3 test/e2e.py     # 211 kontrol (+1: --llm)
 ```
 
 `e2e.py` neleri kontrol eder:
@@ -476,8 +525,8 @@ python3 test/e2e.py     # 202 kontrol (+1: --llm)
 - Token olmadan, boş token ile ve sahte token ile istekler reddedilir.
 - Yazan 8 aracın hiçbiri çağrılamaz; bu, **cluster-admin token'ıyla gelen istek için de** geçerli.
 - Secret ve ConfigMap okuması reddedilir, değerleri hiçbir çıktıda görünmez.
-- Okuma araçları sahte veride doğru sonuç döner: pod, log, event, node.
-- Reader kimliği 22 `can-i` sorgusundan geçer. Örneğin `exec`, `portforward`, `nodes/proxy`, `serviceaccounts/token`, `impersonate`, ConfigMap, Route ve BuildConfig yetkileri yok.
+- Okuma araçları sahte veride doğru sonuç döner: pod, log, event, node ve `deploy/extra` ile açılan özel bir kaynak (CRD).
+- Reader kimliği 24 `can-i` sorgusundan geçer. Örneğin `exec`, `portforward`, `nodes/proxy`, `serviceaccounts/token`, `impersonate`, ConfigMap, Route ve BuildConfig yetkileri yok.
 - Başka namespace'teki bir pod MCP portuna erişemez (NetworkPolicy).
 - LiteLLM üzerinden:
   - 3 küme ve 36 araç görünür, yalnız okuma araçları.

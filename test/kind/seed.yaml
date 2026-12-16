@@ -52,3 +52,8 @@ metadata: {name: credit-score-v3-config, namespace: team-risk-models}
 data:
   THRESHOLD: "0.42"
   FEATURE_STORE_URL: http://feature-store.dummy.svc:8080
+---
+apiVersion: mlops.example.com/v1
+kind: ModelDeployment
+metadata: {name: credit-score-v3, namespace: team-risk-models}
+spec: {model: credit-score, version: v3, gpu: 1g.20gb, owner: team-risk}

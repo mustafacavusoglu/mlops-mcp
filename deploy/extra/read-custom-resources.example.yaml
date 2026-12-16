@@ -1,0 +1,35 @@
+# Extra read access for the mlops-mcp reader, without editing the main template.
+# Use it for custom resources (CRDs) that exist only in some clusters.
+#
+#   1. Find group and plural:   oc api-resources | grep -i <kind>
+#   2. Copy this file, fill in apiGroups/resources, keep the verbs as they are.
+#   3. oc apply -f deploy/extra/<name>.yaml        (cluster-admin, in each cluster that needs it)
+#   4. Check:  oc auth can-i list <plural>.<group> --as system:serviceaccount:mlops-mcp:mlops-mcp-reader -A
+#
+# Only get/list/watch. Never "*" in resources (it also matches subresources such as exec or proxy).
+# If you changed NAME/NAMESPACE in the template, change the ServiceAccount below too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mlops-mcp-read-custom
+  labels:
+    app.kubernetes.io/part-of: mlops-mcp
+rules:
+  - apiGroups: [mlops.example.com]
+    resources: [modeldeployments]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mlops-mcp-read-custom
+  labels:
+    app.kubernetes.io/part-of: mlops-mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mlops-mcp-read-custom
+subjects:
+  - kind: ServiceAccount
+    name: mlops-mcp-reader
+    namespace: mlops-mcp

@@ -30,11 +30,14 @@ port=18441
 for c in "${CLUSTERS[@]}"; do
   k="kubectl --context kind-$c"
   kind get clusters | grep -qx "$c" || kind create cluster --name "$c" --wait 120s
+  $k apply -f test/kind/custom-crd.yaml >/dev/null
+  $k wait --for=condition=Established crd/modeldeployments.mlops.example.com >/dev/null
   $k apply -f test/kind/seed.yaml >/dev/null
   $k create namespace mlops-mcp --dry-run=client -o yaml | $k apply -f - >/dev/null
   $k -n mlops-mcp create secret tls mlops-mcp-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" \
     --dry-run=client -o yaml | $k apply -f - >/dev/null
   oc process --local -f deploy/mlops-mcp.template.yaml -p CLUSTER_NAME="$c" -o yaml | $k apply -f - >/dev/null
+  $k apply -f deploy/extra/read-custom-resources.example.yaml >/dev/null   # extra read for the custom CRD
   # Test only: LiteLLM (docker, on the "kind" network) stands in for the router and reaches the pod
   # through a NodePort. The extra NetworkPolicy lets node IPs in but still not pod IPs (10.244.0.0/16).
   $k apply -f test/kind/nodeport.yaml >/dev/null

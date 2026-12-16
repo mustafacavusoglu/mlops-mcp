@@ -118,6 +118,8 @@ def test_cluster(c, port):
     check("reader: reads pod logs", not err and "prediction served" in text, text)
     err, text = call(port, reader, "pods_get", {"namespace": "team-risk-models", "name": pod})
     check("reader: pods_get shows secretKeyRef, not the value", not err and SECRET_VALUE not in text, text)
+    err, text = call(port, reader, "resources_list", {"apiVersion": "mlops.example.com/v1", "kind": "ModelDeployment"})
+    check("reader: reads a custom resource granted by deploy/extra", not err and "credit-score-v3" in text, text)
     err, text = call(port, reader, "events_list", {"namespace": "team-fraud-models"})
     check("reader: lists events", not err and "fraud-detector" in text, text)
     err, text = call(port, reader, "resources_list", {"apiVersion": "v1", "kind": "Node"})
@@ -131,7 +133,7 @@ def test_cluster(c, port):
     sa = "system:serviceaccount:mlops-mcp:mlops-mcp-reader"
     for verb, res, want in [
         ("list", "pods", "yes"), ("get", "pods/log", "yes"), ("list", "nodes", "yes"),
-        ("list", "deployments", "yes"), ("list", "cronjobs.batch", "yes"),
+        ("list", "deployments", "yes"), ("list", "modeldeployments.mlops.example.com", "yes"), ("delete", "modeldeployments.mlops.example.com", "no"), ("list", "cronjobs.batch", "yes"),
         ("get", "secrets", "no"), ("list", "secrets", "no"), ("get", "configmaps", "no"), ("list", "configmaps", "no"),
         ("get", "routes.route.openshift.io", "no"), ("get", "buildconfigs.build.openshift.io", "no"), ("create", "pods/exec", "no"), ("get", "pods/exec", "no"),
         ("create", "pods/portforward", "no"), ("get", "nodes/proxy", "no"), ("create", "pods", "no"),
