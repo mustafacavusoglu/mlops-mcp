@@ -44,6 +44,7 @@ Her kümede aynı kurulum vardır; her kümenin kendi reader token'ı olur. Kull
 
 ## İçindekiler
 
+- [Canlıya alma kontrol listesi](#canlıya-alma-kontrol-listesi)
 - [Salt-okunur nasıl garanti ediliyor](#salt-okunur-nasıl-garanti-ediliyor)
 - [Neler yapılabilir](#neler-yapılabilir)
 - [Araçlar](#araçlar)
@@ -61,6 +62,37 @@ Her kümede aynı kurulum vardır; her kümenin kendi reader token'ı olur. Kull
 - [Güvenlik notları ve sınırlar](#güvenlik-notları-ve-sınırlar)
 - [Sorun giderme](#sorun-giderme)
 - [Güncelleme](#güncelleme)
+
+## Canlıya alma kontrol listesi
+
+Kurulumdan önce ve sonra bakılacaklar. Ayrıntılar bağlantılı bölümlerde.
+
+**Karar verilecekler**
+
+- [ ] **Pod logları (KVKK):** `pods_log` açık. Loglarda kişisel veri olabiliyorsa `DISABLED_TOOLS` listesine `"pods_log"` ekleyin. → [Güvenlik notları](#güvenlik-notları-ve-sınırlar)
+- [ ] **Okuma kapsamı:** Okuma küme geneli. Yalnız belirli namespace'ler isteniyorsa ClusterRoleBinding yerine RoleBinding kullanın. → [Güvenlik notları](#güvenlik-notları-ve-sınırlar)
+- [ ] **Token süresi:** Varsayılan 90 gün. Yenileme takvime konmalı. → [Token](#token)
+
+**Her MCP kümesinde**
+
+- [ ] **İmaj:** Nexus'a `skopeo copy --all` (veya proxy repo) ile alındı, `IMAGE` parametresinde digest var. → [İmaj ve iç registry](#i̇maj-ve-iç-registry-nexus)
+- [ ] **Parametre dosyası:** `deploy/params/<küme>.env` dolduruldu, template ve Route uygulandı. → [Kurulum](#kurulum-her-küme-için)
+- [ ] **IP allowlist:** `ALLOWED_SOURCE_CIDRS` içinde LiteLLM kümesinin egress IP'leri var. **LiteLLM'in kendi kümesinde** buna kümenin node ağı (machine network) veya egress IP'si de eklendi; yoksa LiteLLM kendi kümesindeki MCP'ye bağlanamaz. → [Route](#3-route)
+- [ ] **Doğrulama:** README'deki komutlar çalıştırıldı: `healthz` 200 döner, token'sız istek 401 alır, Secret okuması reddedilir, `oc auth can-i` sonuçları beklendiği gibi. → [Doğrulama](#doğrulama)
+
+**LiteLLM kümesinde (`mlops-apps`)**
+
+- [ ] **Token'lar:** `deploy/litellm/tokens.env` dolduruldu. `mcp_servers.yaml` içindeki URL'ler gerçek Route adresleriyle değiştirildi.
+- [ ] **Uygulama:** `./deploy/litellm/apply.sh` çalıştırıldı.
+- [ ] **LiteLLM ayarı:** LiteLLM `config.yaml` dosyasına `include: [/etc/litellm-mcp/mcp_servers.yaml]` ve `require_key_mcp_access_defined: true` eklendi, ardından `apply.sh` bir kez daha çalıştırıldı. → [LiteLLM config](#3-litellm-configyaml-bir-kerelik)
+- [ ] **Sertifika güveni:** Router sertifikaları kurum CA'sıyla imzalı. Değilse, OpenShift'in kendi ingress CA'sı kümenin güvenilen CA listesine (`proxy/cluster` `trustedCA`) eklendi. → [TLS güveni](#4-tls-güveni)
+- [ ] **Helm:** LiteLLM Helm ile kuruluysa `apply.sh`'ın eklediği env ve volume tanımları values dosyasına taşındı. Yoksa bir sonraki `helm upgrade` bunları siler. → [Uygulama](#2-uygulama)
+- [ ] **Anahtarlar:** Kullanıcı ve takım anahtarlarına `object_permission` verildi (hangi kümeler). Kişi bazında hız sınırı istiyorsanız `rpm_limit` de verin. → [Kim hangi kümeyi görecek](#5-kim-hangi-kümeyi-görecek)
+
+**Copilot kullanılacaksa**
+
+- [ ] **Politika:** Organizasyon yöneticisi "MCP servers in Copilot" politikasını açtı. Bu politika varsayılan olarak kapalı. → [Copilot](#github-copilota-ekleme)
+- [ ] **İstemci makineler:** Kullanıcı makinelerinde `LITELLM_KEY` tanımlı. Kurum CA'sı makinenin sertifika deposunda yoksa `NODE_EXTRA_CA_CERTS` ayarlandı.
 
 ## Salt-okunur nasıl garanti ediliyor
 
