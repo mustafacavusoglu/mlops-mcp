@@ -1,0 +1,54 @@
+# Dummy MLOps workloads for local tests. Every name and value here is made up.
+apiVersion: v1
+kind: Namespace
+metadata: {name: team-risk-models}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: team-fraud-models}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: credit-score-v3, namespace: team-risk-models, labels: {app: credit-score-v3}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: credit-score-v3}}
+  template:
+    metadata: {labels: {app: credit-score-v3}}
+    spec:
+      containers:
+        - name: predictor
+          image: busybox:1.37
+          command: [sh, -c, 'i=0; while true; do i=$((i+1)); echo "{\"level\":\"info\",\"model\":\"credit-score-v3\",\"req\":$i,\"latency_ms\":$((i % 40 + 12)),\"msg\":\"prediction served\"}"; sleep 5; done']
+          env:
+            - name: REGISTRY_PASSWORD
+              valueFrom: {secretKeyRef: {name: model-registry-credentials, key: password}}
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fraud-detector-v1, namespace: team-fraud-models, labels: {app: fraud-detector-v1}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: fraud-detector-v1}}
+  template:
+    metadata: {labels: {app: fraud-detector-v1}}
+    spec:
+      containers:
+        - name: predictor
+          image: busybox:1.37
+          command: [sh, -c, 'echo "loading model fraud-detector-v1 from s3://dummy-bucket/fraud/v1"; sleep 2; echo "ERROR: feature table fraud_features_daily not found"; exit 1']
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: model-registry-credentials, namespace: team-risk-models}
+stringData:
+  password: dummy-s3cr3t-DO-NOT-LEAK
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: credit-score-v3-config, namespace: team-risk-models}
+data:
+  THRESHOLD: "0.42"
+  FEATURE_STORE_URL: http://feature-store.dummy.svc:8080

@@ -1,0 +1,317 @@
+# mlops-mcp: one read-only Kubernetes/OpenShift MCP server per cluster.
+#
+# Usage (cluster-admin, once per cluster):
+#   oc new-project mlops-mcp
+#   oc process -f deploy/mlops-mcp.template.yaml --param-file=deploy/params/<cluster>.env --ignore-unknown-parameters | oc apply -f -
+#
+# Read-only is enforced in three independent layers:
+#   1. RBAC: the identity that LiteLLM uses (ServiceAccount <NAME>-reader) gets get/list/watch on an explicit
+#      list of resources. No Secrets, ConfigMaps, Routes or BuildConfigs (they can hold credentials or TLS keys),
+#      no pods/exec, no nodes/proxy, no write verbs.
+#   2. The MCP server runs with read_only = true: write tools (create/update/delete/scale/exec/run/helm install)
+#      are not registered at all.
+#   3. denied_resources blocks Secrets (always) and ConfigMaps/Routes/BuildConfigs (default) in the server,
+#      whatever token the caller sends.
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: mlops-mcp
+  annotations:
+    description: Read-only Kubernetes/OpenShift MCP server (containers/kubernetes-mcp-server) for the LiteLLM MCP gateway.
+    tags: mcp,litellm,mlops,read-only
+labels:
+  app.kubernetes.io/name: mlops-mcp
+  app.kubernetes.io/part-of: mlops-mcp
+parameters:
+  - name: CLUSTER_NAME
+    description: Short cluster name. Goes into the server instructions and labels (e.g. ocp-prod).
+    required: true
+  - name: NAMESPACE
+    description: Namespace the server runs in. Create it first (oc new-project).
+    value: mlops-mcp
+  - name: NAME
+    description: Base name for all objects. Change it only to run two instances in one namespace.
+    value: mlops-mcp
+  - name: IMAGE
+    description: Server image, pinned by digest (kubernetes-mcp-server v0.2.0). Mirror it to the internal registry in closed networks.
+    value: quay.io/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
+  - name: LITELLM_NAMESPACE
+    description: Namespace of LiteLLM when it runs in THIS cluster (NetworkPolicy lets it in). Leave the default if LiteLLM is in another cluster.
+    value: litellm
+  - name: DISABLED_TOOLS
+    description: Extra tools to hide, TOML string list without brackets. nodes_log/nodes_stats_summary need nodes/proxy, which is never granted.
+    value: '"nodes_log", "nodes_stats_summary"'
+  - name: EXTRA_DENIED_RESOURCES
+    description: GVKs to block besides Secrets (always blocked), TOML inline tables without brackets. Defaults are kinds that often hold credentials or TLS keys. The reader role does not grant them either.
+    value: '{ group = "", version = "v1", kind = "ConfigMap" }, { group = "route.openshift.io", version = "v1", kind = "Route" }, { group = "build.openshift.io", version = "v1", kind = "BuildConfig" }'
+  - name: LOG_LEVEL
+    description: 0-9. 5+ logs every tool call (audit), 7+ logs headers (never use 7+ in production, tokens would be logged).
+    value: "5"
+  - name: REPLICAS
+    description: The server is stateless, so more than one replica is fine.
+    value: "1"
+  - name: CPU_REQUEST
+    value: 50m
+  - name: MEMORY_REQUEST
+    value: 128Mi
+  - name: CPU_LIMIT
+    value: 500m
+  - name: MEMORY_LIMIT
+    value: 512Mi
+
+objects:
+  # Pod identity. No role bindings on purpose: with require_oauth every request must carry
+  # the caller's token, so this account is only used for in-cluster API discovery.
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: ${NAME}
+      namespace: ${NAMESPACE}
+
+  # The identity LiteLLM sends as its bearer token. This is the account that RBAC limits.
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: ${NAME}-reader
+      namespace: ${NAMESPACE}
+
+  # What the reader may see. An explicit list instead of the built-in `view` role, because `view` also
+  # covers ConfigMaps, Routes (spec.tls.key holds private keys) and BuildConfigs (webhook secrets).
+  # Only get/list/watch. Never add: secrets, configmaps, routes, buildconfigs, pods/exec, pods/attach,
+  # pods/portforward, */proxy, serviceaccounts/token. Groups missing in a cluster are simply unused.
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: ${NAME}-${NAMESPACE}-reader
+    rules:
+      - apiGroups: [""]
+        resources: [pods, pods/log, events, services, endpoints, persistentvolumeclaims, replicationcontrollers,
+                    resourcequotas, limitranges, serviceaccounts, namespaces, nodes, persistentvolumes]
+        verbs: [get, list, watch]
+      - apiGroups: [apps]
+        resources: [deployments, replicasets, statefulsets, daemonsets]
+        verbs: [get, list, watch]
+      - apiGroups: [batch]
+        resources: [jobs, cronjobs]
+        verbs: [get, list, watch]
+      - apiGroups: [autoscaling]
+        resources: [horizontalpodautoscalers]
+        verbs: [get, list, watch]
+      - apiGroups: [policy]
+        resources: [poddisruptionbudgets]
+        verbs: [get, list, watch]
+      - apiGroups: [events.k8s.io]
+        resources: [events]
+        verbs: [get, list, watch]
+      - apiGroups: [discovery.k8s.io]
+        resources: [endpointslices]
+        verbs: [get, list, watch]
+      - apiGroups: [networking.k8s.io]
+        resources: [ingresses, networkpolicies]
+        verbs: [get, list, watch]
+      - apiGroups: [storage.k8s.io]
+        resources: [storageclasses]
+        verbs: [get, list, watch]
+      - apiGroups: [metrics.k8s.io]
+        resources: [pods, nodes]
+        verbs: [get, list]
+      # OpenShift
+      - apiGroups: [project.openshift.io]
+        resources: [projects]
+        verbs: [get, list, watch]
+      - apiGroups: [apps.openshift.io]
+        resources: [deploymentconfigs]
+        verbs: [get, list, watch]
+      - apiGroups: [image.openshift.io]
+        resources: [imagestreams, imagestreamtags]
+        verbs: [get, list, watch]
+      # MLOps stacks (OpenShift AI / KServe, KEDA, Argo, Kubeflow, Ray)
+      - apiGroups: [serving.kserve.io]
+        resources: [inferenceservices, servingruntimes, inferencegraphs, trainedmodels]
+        verbs: [get, list, watch]
+      - apiGroups: [keda.sh]
+        resources: [scaledobjects, scaledjobs]
+        verbs: [get, list, watch]
+      - apiGroups: [argoproj.io]
+        resources: [workflows, cronworkflows, workflowtemplates]
+        verbs: [get, list, watch]
+      - apiGroups: [kubeflow.org]
+        resources: [notebooks, pytorchjobs]
+        verbs: [get, list, watch]
+      - apiGroups: [ray.io]
+        resources: [rayclusters, rayjobs, rayservices]
+        verbs: [get, list, watch]
+
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: ${NAME}-${NAMESPACE}-reader
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: ${NAME}-${NAMESPACE}-reader
+    subjects:
+      - kind: ServiceAccount
+        name: ${NAME}-reader
+        namespace: ${NAMESPACE}
+
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: ${NAME}-config
+      namespace: ${NAMESPACE}
+    data:
+      config.toml: |
+        # Every key is documented in kubernetes-mcp-server docs/configuration.md (v0.2.0).
+        port = "8443"
+        metrics_port = "9090"        # /metrics and /stats leave the MCP port; 9090 is not in the Service
+        tls_cert = "/etc/tls/tls.crt"
+        tls_key = "/etc/tls/tls.key"
+        require_tls = true
+        tls_min_version = "1.2"
+
+        stateless = true
+        cluster_provider_strategy = "in-cluster"
+        toolsets = ["core"]
+        read_only = true
+        disabled_tools = [ ${DISABLED_TOOLS} ]
+        denied_resources = [ { group = "", version = "v1", kind = "Secret" }, ${EXTRA_DENIED_RESOURCES} ]
+
+        # Every MCP request needs "Authorization: Bearer <token>". The token goes to the
+        # Kubernetes API unchanged, so the API server authenticates it and RBAC authorizes it.
+        require_oauth = true
+        skip_jwt_verification = true
+        cluster_auth_mode = "passthrough"
+
+        list_output = "table"
+        log_level = ${LOG_LEVEL}
+        server_instructions = "Read-only access to OpenShift cluster ${CLUSTER_NAME}. Secrets are not readable. Nothing can be changed."
+        # No [http] rate_limit_*: it is keyed by MCP session and stateless mode gives every request a new
+        # session, so it never triggers. Rate limits live on the Route and on LiteLLM keys instead.
+        # max_in_flight (default 64) still bounds concurrent requests per pod.
+
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: ${NAME}
+      namespace: ${NAMESPACE}
+      annotations:
+        # OpenShift service-ca issues the TLS certificate into this Secret and rotates it.
+        service.beta.openshift.io/serving-cert-secret-name: ${NAME}-tls
+    spec:
+      selector:
+        app.kubernetes.io/name: mlops-mcp
+        app.kubernetes.io/instance: ${NAME}
+      ports:
+        - name: https
+          port: 8443
+          targetPort: https
+
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: ${NAME}
+      namespace: ${NAMESPACE}
+      labels:
+        app.kubernetes.io/instance: ${NAME}
+        mlops-mcp/cluster: ${CLUSTER_NAME}
+    spec:
+      replicas: ${{REPLICAS}}
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: mlops-mcp
+          app.kubernetes.io/instance: ${NAME}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mlops-mcp
+            app.kubernetes.io/instance: ${NAME}
+            mlops-mcp/cluster: ${CLUSTER_NAME}
+          annotations:
+            # Config changes need a restart (oc rollout restart); TLS keys are not reloadable.
+            mlops-mcp/config-note: "restart after editing ${NAME}-config"
+        spec:
+          serviceAccountName: ${NAME}
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: mcp
+              image: ${IMAGE}
+              imagePullPolicy: IfNotPresent
+              args: ["--config", "/etc/kubernetes-mcp-server/config.toml"]
+              ports:
+                - name: https
+                  containerPort: 8443
+                - name: metrics
+                  containerPort: 9090
+              readinessProbe:
+                httpGet:
+                  path: /healthz
+                  port: https
+                  scheme: HTTPS
+                periodSeconds: 10
+              livenessProbe:
+                httpGet:
+                  path: /healthz
+                  port: https
+                  scheme: HTTPS
+                initialDelaySeconds: 10
+                periodSeconds: 20
+              resources:
+                requests:
+                  cpu: ${CPU_REQUEST}
+                  memory: ${MEMORY_REQUEST}
+                limits:
+                  cpu: ${CPU_LIMIT}
+                  memory: ${MEMORY_LIMIT}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/kubernetes-mcp-server
+                  readOnly: true
+                - name: tls
+                  mountPath: /etc/tls
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: config
+              configMap:
+                name: ${NAME}-config
+            - name: tls
+              secret:
+                secretName: ${NAME}-tls
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+
+  # Only the OpenShift router (for the Route) and LiteLLM in this cluster may reach the MCP port.
+  # Everything else, including the metrics port, is denied.
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: ${NAME}
+      namespace: ${NAMESPACE}
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: mlops-mcp
+          app.kubernetes.io/instance: ${NAME}
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - namespaceSelector:
+                matchLabels:
+                  network.openshift.io/policy-group: ingress
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: ${LITELLM_NAMESPACE}
+          ports:
+            - port: 8443
+              protocol: TCP

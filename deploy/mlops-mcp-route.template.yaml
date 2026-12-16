@@ -1,0 +1,50 @@
+# Route for a cluster whose MCP server is called by a LiteLLM that runs in ANOTHER cluster.
+# Skip it when LiteLLM runs in the same cluster (it then calls the Service directly).
+#
+#   oc process -f deploy/mlops-mcp-route.template.yaml --param-file=deploy/params/<cluster>.env --ignore-unknown-parameters | oc apply -f -
+#
+# reencrypt: TLS from LiteLLM to the router, and again from the router to the pod (service-ca certificate).
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: mlops-mcp-route
+labels:
+  app.kubernetes.io/name: mlops-mcp
+  app.kubernetes.io/part-of: mlops-mcp
+parameters:
+  - name: NAMESPACE
+    value: mlops-mcp
+  - name: NAME
+    value: mlops-mcp
+  - name: ROUTE_HOST
+    description: Route host name. Empty = OpenShift picks <name>-<namespace>.apps.<cluster domain>.
+    value: ""
+  - name: ALLOWED_SOURCE_CIDRS
+    description: Space-separated source IPs/CIDRs allowed through the router (LiteLLM cluster egress IPs). Required.
+    required: true
+  - name: ROUTE_RATE_HTTP
+    description: Max HTTP requests per source IP per 3 seconds (all LiteLLM traffic shares its egress IPs, size it for the whole gateway).
+    value: "150"
+objects:
+  - apiVersion: route.openshift.io/v1
+    kind: Route
+    metadata:
+      name: ${NAME}
+      namespace: ${NAMESPACE}
+      annotations:
+        haproxy.router.openshift.io/ip_allowlist: ${ALLOWED_SOURCE_CIDRS}
+        haproxy.router.openshift.io/timeout: 60s
+        haproxy.router.openshift.io/hsts_header: max-age=31536000
+        # The server's own rate limit does not work in stateless mode, so the router limits instead.
+        haproxy.router.openshift.io/rate-limit-connections: "true"
+        haproxy.router.openshift.io/rate-limit-connections.rate-http: ${ROUTE_RATE_HTTP}
+    spec:
+      host: ${ROUTE_HOST}
+      to:
+        kind: Service
+        name: ${NAME}
+      port:
+        targetPort: https
+      tls:
+        termination: reencrypt
+        insecureEdgeTerminationPolicy: None

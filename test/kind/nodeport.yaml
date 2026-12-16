@@ -1,0 +1,18 @@
+# Test only (kind). Never apply to a real cluster.
+apiVersion: v1
+kind: Service
+metadata: {name: mlops-mcp-nodeport, namespace: mlops-mcp}
+spec:
+  type: NodePort
+  selector: {app.kubernetes.io/name: mlops-mcp, app.kubernetes.io/instance: mlops-mcp}
+  ports: [{name: https, port: 8443, targetPort: https, nodePort: 30443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: test-allow-nodes, namespace: mlops-mcp}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: mlops-mcp}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.244.0.0/16]}}]
+      ports: [{port: 8443, protocol: TCP}]

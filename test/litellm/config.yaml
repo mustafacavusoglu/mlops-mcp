@@ -1,0 +1,51 @@
+# Test copy of litellm/config.example.yaml, pointed at the kind clusters through NodePorts on the kind network.
+model_list:
+  - model_name: test-model
+    litellm_params:
+      model: os.environ/TEST_MODEL          # e.g. deepseek/deepseek-flash, anthropic/claude-haiku-5-5
+      api_key: os.environ/TEST_MODEL_API_KEY
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  require_key_mcp_access_defined: true
+
+mcp_servers:
+  ocp_prod:
+    url: https://ocp-prod-control-plane:30443/mcp
+    transport: http
+    server_id: ocp_prod
+    description: "OpenShift ocp-prod (read-only)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_PROD
+    access_groups: [openshift_readonly]
+    allowed_tools: &read_tools
+      - api_resources_list
+      - events_list
+      - namespaces_list
+      - projects_list
+      - nodes_top
+      - pods_list
+      - pods_list_in_namespace
+      - pods_get
+      - pods_log
+      - pods_top
+      - resources_list
+      - resources_get
+  ocp_uat:
+    url: https://ocp-uat-control-plane:30443/mcp
+    transport: http
+    server_id: ocp_uat
+    description: "OpenShift ocp-uat (read-only)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_UAT
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools
+  ocp_dev:
+    url: https://ocp-dev-control-plane:30443/mcp
+    transport: http
+    server_id: ocp_dev
+    description: "OpenShift ocp-dev (read-only)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_DEV
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools

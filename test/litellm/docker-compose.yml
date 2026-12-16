@@ -1,0 +1,34 @@
+# Throwaway LiteLLM + Postgres for local tests against the kind clusters (test/kind/up.sh).
+# Start with test/litellm/up.sh, which fills in the MCP tokens.
+name: mlops-mcp-test
+services:
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.113.5
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
+    ports: ["127.0.0.1:14000:4000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ../.work/bundle.pem:/etc/mlops-mcp/bundle.pem:ro
+    environment:
+      DATABASE_URL: postgresql://litellm:litellm@postgres:5432/litellm
+      LITELLM_MASTER_KEY: sk-test-master-only-for-local
+      LITELLM_SALT_KEY: sk-test-salt-only-for-local
+      SSL_CERT_FILE: /etc/mlops-mcp/bundle.pem    # public CAs + the test CA of the kind MCP servers
+      TEST_MODEL: ${TEST_MODEL:-deepseek/deepseek-flash}
+      TEST_MODEL_API_KEY: ${TEST_MODEL_API_KEY:-unset}
+      MCP_TOKEN_OCP_PROD: ${MCP_TOKEN_OCP_PROD:?}
+      MCP_TOKEN_OCP_UAT: ${MCP_TOKEN_OCP_UAT:?}
+      MCP_TOKEN_OCP_DEV: ${MCP_TOKEN_OCP_DEV:?}
+    networks: [default, kind]
+  postgres:
+    image: postgres:17-alpine
+    environment: {POSTGRES_USER: litellm, POSTGRES_PASSWORD: litellm, POSTGRES_DB: litellm}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm"]
+      interval: 5s
+      retries: 20
+networks:
+  kind:
+    external: true   # created by kind; the cluster nodes live here

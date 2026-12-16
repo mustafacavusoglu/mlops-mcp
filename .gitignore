@@ -1,0 +1,5 @@
+test/.work/
+deploy/params/*.env
+!deploy/params/example.env
+*.token
+*.srl

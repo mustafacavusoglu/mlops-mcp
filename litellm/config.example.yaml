@@ -1,0 +1,77 @@
+# mlops-mcp servers for the LiteLLM proxy config.yaml (tested with LiteLLM v1.113.5).
+# Merge these blocks into your existing config; keep your model_list as it is.
+#
+# One block per OpenShift cluster. The server name is the tool prefix (ocp_prod-pods_log):
+# use letters, digits and "_" only, LiteLLM refuses "-" in server names.
+# Each token is the cluster's mlops-mcp-reader ServiceAccount token (see README, "Token").
+
+general_settings:
+  # Deny by default: a key or team sees an MCP server only when it is granted explicitly.
+  # Note: with this on, the master key itself gets "forbidden" from /mcp-rest; use a virtual key.
+  require_key_mcp_access_defined: true
+
+mcp_servers:
+  ocp_prod:
+    # Route of the mlops-mcp Service in that cluster. A LiteLLM in the SAME cluster can use
+    # https://mlops-mcp.mlops-mcp.svc:8443/mcp instead (trust the service CA, see README).
+    url: https://mlops-mcp-mlops-mcp.apps.prod.example.internal/mcp
+    transport: http
+    server_id: ocp_prod            # fixed id: key/team grants survive a URL change
+    description: "OpenShift prod cluster (read-only: pods, logs, events, resources; no Secrets)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_PROD
+    access_groups: [openshift_readonly]
+    # Defense in depth: even if a future server version adds a tool, LiteLLM only exposes these.
+    allowed_tools: &read_tools
+      - api_resources_list
+      - events_list
+      - namespaces_list
+      - projects_list
+      - nodes_top
+      - pods_list
+      - pods_list_in_namespace
+      - pods_get
+      - pods_log
+      - pods_top
+      - resources_list
+      - resources_get
+
+  ocp_prod2:
+    url: https://mlops-mcp-mlops-mcp.apps.prod2.example.internal/mcp
+    transport: http
+    server_id: ocp_prod2
+    description: "OpenShift prod2 cluster (read-only)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_PROD2
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools
+
+  ocp_uat:
+    url: https://mlops-mcp-mlops-mcp.apps.uat.example.internal/mcp
+    transport: http
+    server_id: ocp_uat
+    description: "OpenShift UAT cluster (read-only)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_UAT
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools
+
+  ocp_test:
+    url: https://mlops-mcp-mlops-mcp.apps.test.example.internal/mcp
+    transport: http
+    server_id: ocp_test
+    description: "OpenShift test cluster (read-only)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_TEST
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools
+
+  ocp_dev:
+    url: https://mlops-mcp-mlops-mcp.apps.dev.example.internal/mcp
+    transport: http
+    server_id: ocp_dev
+    description: "OpenShift dev cluster (read-only)"
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_DEV
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools
