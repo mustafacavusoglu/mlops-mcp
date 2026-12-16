@@ -1,0 +1,9 @@
+# OpenShift fills key ca-bundle.crt with the cluster's trusted CAs (system CAs + the cluster-wide
+# additional trust, usually the corporate CA). LiteLLM uses it to verify the mlops-mcp Routes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mlops-mcp-trusted-ca
+  labels:
+    config.openshift.io/inject-trusted-cabundle: "true"
+    app.kubernetes.io/part-of: mlops-mcp

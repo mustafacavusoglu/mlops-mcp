@@ -3,3 +3,5 @@ deploy/params/*.env
 !deploy/params/example.env
 *.token
 *.srl
+
+deploy/litellm/tokens.env

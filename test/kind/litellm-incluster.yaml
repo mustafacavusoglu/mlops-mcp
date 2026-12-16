@@ -1,0 +1,72 @@
+# Test only: a stand-in for the company's existing LiteLLM in namespace mlops-apps (kind cluster ocp-prod).
+# deploy/litellm/apply.sh is then run against it, exactly as on OpenShift.
+apiVersion: v1
+kind: Namespace
+metadata: {name: mlops-apps}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: litellm-config, namespace: mlops-apps}
+data:
+  config.yaml: |
+    include:
+      - /etc/litellm-mcp/mcp_servers.yaml
+    model_list: []
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+      require_key_mcp_access_defined: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: litellm-postgres, namespace: mlops-apps}
+spec:
+  selector: {matchLabels: {app: litellm-postgres}}
+  template:
+    metadata: {labels: {app: litellm-postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_USER, value: litellm}
+            - {name: POSTGRES_PASSWORD, value: litellm}
+            - {name: POSTGRES_DB, value: litellm}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: litellm-postgres, namespace: mlops-apps}
+spec:
+  selector: {app: litellm-postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: litellm, namespace: mlops-apps}
+spec:
+  selector: {matchLabels: {app: litellm}}
+  template:
+    metadata: {labels: {app: litellm}}
+    spec:
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm:v1.113.5
+          args: ["--config", "/app/config/config.yaml", "--port", "4000", "--num_workers", "1"]
+          env:
+            - {name: DATABASE_URL, value: "postgresql://litellm:litellm@litellm-postgres:5432/litellm"}
+            - {name: LITELLM_MASTER_KEY, value: sk-test-master-only-for-local}
+            - {name: LITELLM_SALT_KEY, value: sk-test-salt-only-for-local}
+          readinessProbe:
+            httpGet: {path: /health/liveliness, port: 4000}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: config, mountPath: /app/config}
+      volumes:
+        - name: config
+          configMap: {name: litellm-config}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: litellm, namespace: mlops-apps}
+spec:
+  selector: {app: litellm}
+  ports: [{port: 4000}]

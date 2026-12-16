@@ -1,0 +1,28 @@
+# Test copy of deploy/litellm/mcp_servers.yaml for the in-cluster LiteLLM on kind:
+# ocp_prod is the cluster LiteLLM runs in (Service URL, no Route on kind); uat/dev are reached via NodePort.
+mcp_servers:
+  ocp_prod:
+    url: https://mlops-mcp.mlops-mcp.svc:8443/mcp
+    transport: http
+    server_id: ocp_prod
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_PROD
+    access_groups: [openshift_readonly]
+    allowed_tools: &read_tools [api_resources_list, events_list, namespaces_list, projects_list, nodes_top, pods_list,
+                                pods_list_in_namespace, pods_get, pods_log, pods_top, resources_list, resources_get]
+  ocp_uat:
+    url: https://ocp-uat-control-plane:30443/mcp
+    transport: http
+    server_id: ocp_uat
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_UAT
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools
+  ocp_dev:
+    url: https://ocp-dev-control-plane:30443/mcp
+    transport: http
+    server_id: ocp_dev
+    auth_type: bearer_token
+    auth_value: os.environ/MCP_TOKEN_OCP_DEV
+    access_groups: [openshift_readonly]
+    allowed_tools: *read_tools

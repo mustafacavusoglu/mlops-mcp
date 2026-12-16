@@ -1,19 +1,15 @@
-# mlops-mcp servers for the LiteLLM proxy config.yaml (tested with LiteLLM v1.113.5).
-# Merge these blocks into your existing config; keep your model_list as it is.
+# MCP servers for LiteLLM, loaded through `include:` from LiteLLM's own config.yaml (tested with v1.113.5).
+# deploy/litellm/apply.sh puts this file into ConfigMap mlops-mcp-servers, mounted at /etc/litellm-mcp/.
 #
-# One block per OpenShift cluster. The server name is the tool prefix (ocp_prod-pods_log):
-# use letters, digits and "_" only, LiteLLM refuses "-" in server names.
-# Each token is the cluster's mlops-mcp-reader ServiceAccount token (see README, "Token").
-
-general_settings:
-  # Deny by default: a key or team sees an MCP server only when it is granted explicitly.
-  # Note: with this on, the master key itself gets "forbidden" from /mcp-rest; use a virtual key.
-  require_key_mcp_access_defined: true
+# One block per OpenShift cluster. The block name is the tool prefix (ocp_prod-pods_log):
+# letters, digits and "_" only, LiteLLM refuses "-" in server names.
+# Each auth_value comes from Secret mlops-mcp-tokens (deploy/litellm/tokens.env) as an env var.
+# Every URL goes through the cluster's Route, also for the cluster LiteLLM itself runs in,
+# so a single CA bundle (OpenShift trusted CA bundle) covers all of them.
 
 mcp_servers:
   ocp_prod:
-    # Route of the mlops-mcp Service in that cluster. A LiteLLM in the SAME cluster can use
-    # https://mlops-mcp.mlops-mcp.svc:8443/mcp instead (trust the service CA, see README).
+    # Route host of mlops-mcp in that cluster: oc -n mlops-mcp get route mlops-mcp -o jsonpath='{.spec.host}'
     url: https://mlops-mcp-mlops-mcp.apps.prod.example.internal/mcp
     transport: http
     server_id: ocp_prod            # fixed id: key/team grants survive a URL change

@@ -1,0 +1,12 @@
+{
+  "inputs": [
+    { "type": "promptString", "id": "litellm-key", "description": "LiteLLM API key (sk-...)", "password": true }
+  ],
+  "servers": {
+    "openshift": {
+      "type": "http",
+      "url": "https://litellm.example.internal/mcp",
+      "headers": { "x-litellm-api-key": "Bearer ${input:litellm-key}" }
+    }
+  }
+}

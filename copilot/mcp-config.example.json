@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "openshift": {
+      "type": "http",
+      "url": "https://litellm.example.internal/mcp",
+      "headers": { "x-litellm-api-key": "Bearer ${LITELLM_KEY}" },
+      "tools": ["*"]
+    }
+  }
+}

@@ -191,6 +191,46 @@ def litellm_checks():
     return all_key
 
 
+def incluster_checks():
+    """LiteLLM inside kind cluster ocp-prod, namespace mlops-apps, wired by deploy/litellm/apply.sh
+    (test/kind/litellm-incluster.sh). Talks MCP on /mcp the way Copilot does (x-litellm-api-key)."""
+    base = "http://127.0.0.1:14100"
+    try:
+        urllib.request.urlopen(base + "/health/liveliness", timeout=5)
+    except OSError:
+        print("\n(skip in-cluster LiteLLM: run test/kind/litellm-incluster.sh)")
+        return
+    print("\n== in-cluster LiteLLM (mlops-apps, deploy/litellm/apply.sh) + MCP endpoint ==")
+    auth = {"Authorization": f"Bearer {MASTER}"}
+    http(f"{base}/key/delete", {"key_aliases": ["e2e-copilot"]}, auth)
+    _, body = http(f"{base}/key/generate", {"key_alias": "e2e-copilot", "object_permission": {"mcp_access_groups": ["openshift_readonly"]}}, auth)
+    key = json.loads(body)["key"]
+    h = {"Accept": "application/json, text/event-stream", "x-litellm-api-key": f"Bearer {key}"}
+    req = urllib.request.Request(f"{base}/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}}).encode(),
+        headers={"Content-Type": "application/json", **h})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        sid = r.headers.get("mcp-session-id")
+    h["mcp-session-id"] = sid
+    http(f"{base}/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"}, h)
+
+    def rpc(method, params):
+        _, text = http(f"{base}/mcp", {"jsonrpc": "2.0", "id": 2, "method": method, "params": params}, h)
+        events = [json.loads(l[6:]) for l in text.splitlines() if l.startswith("data: ")]
+        return next((e for e in events if "id" in e), {"raw": text})
+
+    tools = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
+    check("MCP endpoint lists 36 prefixed read tools (3 clusters)", len(tools) == 36 and all(t.split("-", 1)[1] in READ_TOOLS for t in tools), tools)
+    for c in ("ocp_prod", "ocp_uat", "ocp_dev"):
+        r = rpc("tools/call", {"name": f"{c}-pods_list_in_namespace", "arguments": {"namespace": "team-fraud-models"}})
+        check(f"{c}: call through in-cluster LiteLLM", "fraud-detector-v1" in json.dumps(r), r)
+    r = rpc("tools/call", {"name": "ocp_prod-resources_get", "arguments": {"apiVersion": "v1", "kind": "Secret", "namespace": "team-risk-models", "name": "model-registry-credentials"}})
+    check("Secret refused through MCP endpoint", SECRET_VALUE not in json.dumps(r), r)
+    h2 = {k: v for k, v in h.items() if k != "x-litellm-api-key"}
+    s, _ = http(f"{base}/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, h2)
+    check("MCP endpoint without LiteLLM key refused", s in (401, 403), s)
+
+
 def llm_check(k):
     """A small agent loop, the way a real client uses the gateway: tools come from LiteLLM,
     the model picks them through /v1/chat/completions, and every call goes back through LiteLLM."""
@@ -223,6 +263,7 @@ if __name__ == "__main__":
     for c, p in CLUSTERS.items():
         test_cluster(c, p)
     k = litellm_checks()
+    incluster_checks()
     if "--llm" in sys.argv:
         llm_check(k)
     print(f"\n{failed} failed")

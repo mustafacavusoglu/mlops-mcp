@@ -12,19 +12,35 @@ Sıfırdan sunucu yazılmadı. Red Hat'in de temel aldığı [`containers/kubern
 
 Kendi kodumuz yok, bakımı yapılacak bir sunucu da yok.
 
+| Yol | Ne |
+|---|---|
+| [deploy/mlops-mcp.template.yaml](deploy/mlops-mcp.template.yaml) | Her kümeye kurulan MCP sunucusu: ayarlar, okuma yetkileri, Deployment, Service, NetworkPolicy |
+| [deploy/mlops-mcp-route.template.yaml](deploy/mlops-mcp-route.template.yaml) | Route: TLS, IP allowlist, hız sınırı |
+| [deploy/params/example.env](deploy/params/example.env) | Küme başına parametre dosyası örneği |
+| [deploy/extra/](deploy/extra/) | Özel kaynaklara (CRD) ek okuma yetkisi örneği |
+| [deploy/litellm/](deploy/litellm/) | LiteLLM tarafı (`mlops-apps`): küme listesi, token'lar, CA, `apply.sh` |
+| [copilot/](copilot/) | Copilot CLI ve VS Code için hazır MCP ayarları |
+| [test/](test/) | kind kümeleri + LiteLLM ile sahte veride uçtan uca testler |
+| [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md) | Bağımsız güvenlik testi raporu |
+
+```mermaid
+flowchart LR
+    U["Ajan / Copilot / sohbet uygulaması"] -->|"x-litellm-api-key<br/>(kişinin sanal anahtarı)"| L["LiteLLM (mlops-apps)<br/>MCP gateway"]
+    L -->|"HTTPS + Bearer reader token"| R1
+    L -->|"HTTPS + Bearer reader token"| R2
+    L -->|"HTTPS + Bearer reader token"| R3
+    subgraph C1["OpenShift: prod"]
+        R1["Route<br/>reencrypt, IP allowlist"] --> M1["mlops-mcp pod<br/>read_only, TLS"] --> A1["Kubernetes API<br/>RBAC: reader"]
+    end
+    subgraph C2["OpenShift: uat"]
+        R2["Route"] --> M2["mlops-mcp pod"] --> A2["Kubernetes API"]
+    end
+    subgraph C3["OpenShift: dev ..."]
+        R3["Route"] --> M3["mlops-mcp pod"] --> A3["Kubernetes API"]
+    end
 ```
-                        ┌──────────── OpenShift: prod ────────────────┐
-┌──────────┐  HTTPS     │ Route (reencrypt, IP allowlist)             │
-│ LiteLLM  │──Bearer───▶│   └─▶ mlops-mcp pod (read_only, TLS)        │
-│ (MCP     │  <reader   │         └─▶ Kubernetes API  ◀─ RBAC: reader │
-│ gateway) │   token>   └─────────────────────────────────────────────┘
-│          │──────────▶ OpenShift: prod2 (aynı kurulum, kendi token'ı)
-│          │──────────▶ OpenShift: uat   (aynı kurulum, kendi token'ı)
-└──────────┘──────────▶ ...
-     ▲
-     │ x-litellm-api-key (sanal anahtar; hangi kümeleri görebileceği anahtara/takıma tanımlı)
-  Ajan / sohbet uygulaması
-```
+
+Her kümede aynı kurulum vardır; her kümenin kendi reader token'ı olur. Kullanıcı yalnız LiteLLM anahtarını bilir, küme token'ları LiteLLM'de kalır.
 
 ## İçindekiler
 
@@ -34,8 +50,10 @@ Kendi kodumuz yok, bakımı yapılacak bir sunucu da yok.
 - [Erişilebilen kaynaklar](#erişilebilen-kaynaklar)
   - [Yeni veya özel (custom) bir kaynak eklemek](#yeni-veya-özel-custom-bir-kaynak-eklemek)
 - [Kurulum (her küme için)](#kurulum-her-küme-için)
+  - [İmaj ve iç registry (Nexus)](#i̇maj-ve-iç-registry-nexus)
 - [Token](#token)
 - [LiteLLM'e ekleme](#litellme-ekleme)
+- [GitHub Copilot'a ekleme](#github-copilota-ekleme)
 - [Parametreler](#parametreler)
 - [config.toml anahtarları](#configtoml-anahtarları)
 - [Doğrulama](#doğrulama)
@@ -53,12 +71,12 @@ Birbirinden bağımsız katmanlar var. Biri hatalı olsa bile diğerleri yazmay�
 | 1 | **RBAC** | LiteLLM'in kullandığı kimlik (`mlops-mcp-reader` ServiceAccount) yalnız açık listedeki kaynaklarda `get/list/watch` yapabilir (bkz. [Erişilebilen kaynaklar](#erişilebilen-kaynaklar)). Yazma fiili yok. Secret, ConfigMap, Route ve BuildConfig de yok, çünkü bunlar parola veya TLS anahtarı taşıyabilir. `pods/exec` ve `nodes/proxy` de yok. Asıl garanti budur: sunucuda bir hata olsa bile API sunucusu yazmayı reddeder. | Template: `ClusterRole …-reader` |
 | 2 | **`read_only = true`** | Yazan araçlar (`resources_create_or_update`, `resources_delete`, `resources_scale`, `pods_exec`, `pods_run`, `pods_delete`, `helm_install` …) **hiç kaydedilmez**, yani çağrılamazlar. Bu, cluster-admin token'ıyla gelen istek için de geçerli. | `config.toml` |
 | 3 | **`denied_resources`** | Secret (her zaman), ConfigMap, Route ve BuildConfig (varsayılan) sunucuda engellenir. Token cluster-admin olsa bile okunamazlar, `api_resources_list` içinde de görünmezler. | `config.toml` |
-| 4 | **LiteLLM `allowed_tools`** | Gateway yalnız listedeki 12 okuma aracını gösterir. Sunucunun ileride eklenebilecek yeni araçları kendiliğinden açılmaz. | `litellm/config.example.yaml` |
+| 4 | **LiteLLM `allowed_tools`** | Gateway yalnız listedeki 12 okuma aracını gösterir. Sunucunun ileride eklenebilecek yeni araçları kendiliğinden açılmaz. | `deploy/litellm/mcp_servers.yaml` |
 | 5 | **Kimlik doğrulama** | `/mcp` her istekte `Authorization: Bearer` ister (yoksa 401). Token Kubernetes API'ye olduğu gibi gider, doğrulamayı API sunucusu yapar. Pod'un kendi ServiceAccount'una hiçbir rol bağlı değil. | `require_oauth`, `cluster_auth_mode = "passthrough"` |
 | 6 | **Ağ** | NetworkPolicy yalnız OpenShift router'ını ve (aynı kümedeyse) LiteLLM namespace'ini içeri alır. Route'ta IP allowlist ve hız sınırı var, TLS uçtan uca (reencrypt + service-ca). Metrics portu (9090) dışarı açık değil. | Template + Route template |
 | 7 | **Pod sertleştirme** | non-root, `readOnlyRootFilesystem`, tüm capability'ler düşürülmüş, `seccomp: RuntimeDefault`, imaj digest ile sabit. OpenShift `restricted-v2` SCC ile çalışır. | Template |
 
-Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (211 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
+Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (217 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
 
 ## Neler yapılabilir
 
@@ -198,37 +216,41 @@ Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, 
 
 - Her kümede `cluster-admin` yetkisi. Template bir ClusterRole ve ClusterRoleBinding oluşturuyor.
 - `oc` CLI.
-- **İmaj build almak gerekmez.** Upstream hazır imaj yayınlıyor: `quay.io/containers/kubernetes_mcp_server`. İmaj UBI9-minimal tabanlı, non-root (UID 65532) ve amd64 ile arm64 için çok mimarili. Template bu imajı olduğu gibi kullanır. Kümeye özgü her şey (ayarlar, TLS, yetkiler) Template parametrelerinden, ConfigMap'ten ve Secret'tan gelir, imajın içinde kümeye özel hiçbir şey yok. Bu yüzden tek imaj tüm kümelerde çalışır.
-- **İç registry (Nexus) kullanılacaksa:** `IMAGE` parametresine Nexus adresini yazın, digest'i koruyun:
 
-  ```dotenv
-  IMAGE=nexus.example.internal:8443/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
-  ```
+### İmaj ve iç registry (Nexus)
 
-  İmajın Nexus'a nasıl alındığı digest'i etkiler:
+**Build almak gerekmez.** Upstream hazır imaj yayınlıyor: `quay.io/containers/kubernetes_mcp_server`. İmaj UBI9-minimal tabanlı, non-root (UID 65532) ve amd64 ile arm64 için çok mimarili. Template bu imajı olduğu gibi kullanır. Kümeye özgü her şey (ayarlar, TLS, yetkiler) Template parametrelerinden, ConfigMap'ten ve Secret'tan gelir, imajın içinde kümeye özel hiçbir şey yok. Bu yüzden tek imaj tüm kümelerde çalışır.
 
-  | Yöntem | Digest |
-  |---|---|
-  | Nexus, quay.io için **proxy repo** | Aynı kalır, yukarıdaki digest çalışır. |
-  | `skopeo copy --all` veya `oc image mirror` | Aynı kalır, tüm mimariler kopyalanır. |
-  | Elle `docker pull` + `tag` + `push` | **Değişir.** Yalnız tek mimari push'lanır. Nexus'taki yeni digest'i yazın. |
+`IMAGE` parametresine Nexus adresini yazın, digest'i koruyun:
 
-  ```bash
-  skopeo copy --all \
-    docker://quay.io/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0 \
-    docker://nexus.example.internal:8443/containers/kubernetes_mcp_server:v0.2.0
-  skopeo inspect docker://nexus.example.internal:8443/containers/kubernetes_mcp_server:v0.2.0 | grep Digest   # kontrol
-  ```
+```dotenv
+IMAGE=nexus.example.internal:8443/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
+```
 
-  Nexus kimlik doğrulaması istiyorsa ve kümenin global pull secret'ında tanımlı değilse:
+İmajın Nexus'a nasıl alındığı digest'i etkiler:
 
-  ```bash
-  oc -n mlops-mcp create secret docker-registry nexus-pull --docker-server=nexus.example.internal:8443 \
-    --docker-username=... --docker-password=...
-  oc -n mlops-mcp secrets link mlops-mcp nexus-pull --for=pull
-  ```
+| Yöntem | Digest |
+|---|---|
+| Nexus, quay.io için **proxy repo** | Aynı kalır, yukarıdaki digest çalışır. |
+| `skopeo copy --all` veya `oc image mirror` | Aynı kalır, tüm mimariler kopyalanır. |
+| Elle `docker pull` + `tag` + `push` | **Değişir.** Yalnız tek mimari push'lanır. Nexus'taki yeni digest'i yazın. |
 
-  Yalnız etiket (`:v0.2.0`) yazmak da çalışır. Ama biri Nexus'ta aynı etiketi üzerine yazarsa kümede farklı kod çalışır; digest bunu önler.
+```bash
+skopeo copy --all \
+  docker://quay.io/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0 \
+  docker://nexus.example.internal:8443/containers/kubernetes_mcp_server:v0.2.0
+skopeo inspect docker://nexus.example.internal:8443/containers/kubernetes_mcp_server:v0.2.0 | grep Digest   # kontrol
+```
+
+Nexus kimlik doğrulaması istiyorsa ve kümenin global pull secret'ında tanımlı değilse:
+
+```bash
+oc -n mlops-mcp create secret docker-registry nexus-pull --docker-server=nexus.example.internal:8443 \
+  --docker-username=... --docker-password=...
+oc -n mlops-mcp secrets link mlops-mcp nexus-pull --for=pull
+```
+
+Yalnız etiket (`:v0.2.0`) yazmak da çalışır. Ama biri Nexus'ta aynı etiketi üzerine yazarsa kümede farklı kod çalışır; digest bunu önler.
 
 ### 1. Parametre dosyası
 
@@ -242,7 +264,7 @@ cp deploy/params/example.env deploy/params/ocp-prod.env   # .gitignore: gerçek 
 CLUSTER_NAME=ocp-prod
 NAMESPACE=mlops-mcp
 IMAGE=nexus.example.internal:8443/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
-LITELLM_NAMESPACE=litellm                       # LiteLLM bu kümedeyse namespace'i; değilse dokunmayın
+LITELLM_NAMESPACE=mlops-apps                    # LiteLLM bu kümedeyse namespace'i (bkz. NetworkPolicy)
 ALLOWED_SOURCE_CIDRS=10.20.30.40/32 10.20.30.41/32   # LiteLLM kümesinin çıkış (egress) IP'leri
 ROUTE_HOST=                                     # boş: <name>-<namespace>.apps.<küme domain>
 ROUTE_RATE_HTTP=150                             # kaynak IP başına 3 saniyede en çok istek (router)
@@ -271,23 +293,25 @@ Bu komut şunları oluşturur:
 - Deployment.
 - NetworkPolicy.
 
-### 3. Route (LiteLLM başka kümedeyse)
+### 3. Route
 
 ```bash
 oc process -f deploy/mlops-mcp-route.template.yaml --param-file=deploy/params/ocp-prod.env --ignore-unknown-parameters | oc apply -f -
 oc -n mlops-mcp get route mlops-mcp -o jsonpath='{.spec.host}'
 ```
 
-- Route `reencrypt` tipinde. TLS, LiteLLM ile router arasında kurulur, router ile pod arasında yeniden kurulur. Pod tarafındaki sertifikayı OpenShift service-ca verir ve yeniler.
-- `ALLOWED_SOURCE_CIDRS` dışındaki IP'ler router'da reddedilir.
-- Router, kaynak IP başına 3 saniyede `ROUTE_RATE_HTTP` istekten fazlasını kabul etmez. Tüm LiteLLM trafiği aynı egress IP'lerden geldiği için değeri gateway'in toplam yüküne göre seçin.
-- `ip_allowlist` anotasyonu OCP 4.14+ içindir. Daha eski bir sürümde `haproxy.router.openshift.io/ip_whitelist` kullanın.
+LiteLLM her kümeye Route üzerinden bağlanır. Buna LiteLLM'in kendi çalıştığı küme de dahil; böylece tek bir CA bundle'ı (OpenShift trusted CA) hepsini kapsar.
 
-LiteLLM aynı kümedeyse Route gerekmez. LiteLLM doğrudan `https://mlops-mcp.mlops-mcp.svc:8443/mcp` adresine bağlanır (bkz. [TLS güveni](#tls-güveni)).
+- **TLS:** Route `reencrypt` tipinde. TLS, LiteLLM ile router arasında kurulur, router ile pod arasında yeniden kurulur. Pod tarafındaki sertifikayı OpenShift service-ca verir ve yeniler.
+- **IP allowlist:** `ALLOWED_SOURCE_CIDRS` dışındaki IP'ler router'da reddedilir.
+  - Diğer kümeler için LiteLLM kümesinin egress IP'lerini yazın.
+  - LiteLLM'in kendi kümesi için, router'a pod'dan gelen trafiğin kaynak IP'sini yazın. Bu genelde node ağıdır (machine network CIDR), egress IP tanımlıysa o IP'dir.
+- **Hız sınırı:** Router, kaynak IP başına 3 saniyede `ROUTE_RATE_HTTP` istekten fazlasını kabul etmez. Tüm LiteLLM trafiği aynı egress IP'lerden geldiği için değeri gateway'in toplam yüküne göre seçin.
+- **Eski OpenShift:** `ip_allowlist` anotasyonu OCP 4.14+ içindir. Daha eski bir sürümde `haproxy.router.openshift.io/ip_whitelist` kullanın.
 
 ### 4. Token
 
-Bkz. [Token](#token). Her kümenin token'ı ayrıdır.
+Bkz. [Token](#token). Her kümenin token'ı ayrıdır. Token'lar LiteLLM'e [deploy/litellm/apply.sh](#litellme-ekleme) ile verilir.
 
 ### 5. Diğer kümeler
 
@@ -309,7 +333,7 @@ oc -n mlops-mcp create token mlops-mcp-reader --duration=2160h > ocp-prod.token 
   cut -d. -f2 ocp-prod.token | base64 -d 2>/dev/null | grep -o '"exp":[0-9]*'
   ```
 
-- Süre dolmadan yeni token üretin, LiteLLM Secret'ını güncelleyin ve LiteLLM'i yeniden başlatın.
+- Süre dolmadan yeni token üretin, `deploy/litellm/tokens.env` dosyasını güncelleyin ve `./deploy/litellm/apply.sh` komutunu tekrar çalıştırın.
 
 **Alternatif: süresiz token.** Kurum politikası izin veriyorsa kullanılabilir:
 
@@ -336,29 +360,20 @@ Bu token, Secret silinene kadar geçerlidir.
 
 Test edilen sürüm: LiteLLM **v1.113.5**. MCP gateway açık kaynak sürümde var. Anahtar/takım bazlı yetki için veritabanı (`DATABASE_URL`) gerekir.
 
-### 1. Token'ları LiteLLM'e verin
+LiteLLM `mlops-apps` namespace'inde çalışıyor varsayılır. Gerekli her şey [deploy/litellm/](deploy/litellm/) içinde:
 
-LiteLLM OpenShift'te çalışıyorsa:
+| Dosya | Ne işe yarar |
+|---|---|
+| `mcp_servers.yaml` | Küme listesi: URL, token değişkeni, izinli araçlar. LiteLLM'e `include:` ile eklenir. |
+| `tokens.env.example` | Küme başına reader token'ı. `tokens.env` olarak kopyalanır; git'e girmez. |
+| `trusted-ca.yaml` | OpenShift'in güvenilen CA bundle'ını (public CA'lar + kurum CA'sı) dolduracağı ConfigMap. |
+| `apply.sh` | Hepsini `mlops-apps`'e uygular ve mevcut LiteLLM Deployment'ına bağlar. Tekrar çalıştırılabilir. |
 
-```bash
-oc -n litellm create secret generic mlops-mcp-tokens \
-  --from-file=MCP_TOKEN_OCP_PROD=ocp-prod.token \
-  --from-file=MCP_TOKEN_OCP_PROD2=ocp-prod2.token \
-  --from-file=MCP_TOKEN_OCP_UAT=ocp-uat.token \
-  --from-file=MCP_TOKEN_OCP_TEST=ocp-test.token \
-  --from-file=MCP_TOKEN_OCP_DEV=ocp-dev.token
-oc -n litellm set env deploy/litellm --from=secret/mlops-mcp-tokens
-rm -f ocp-*.token
-```
+### 1. Küme listesi ve token'lar
 
-### 2. `config.yaml`
-
-[litellm/config.example.yaml](litellm/config.example.yaml) içindeki `mcp_servers` bloğunu ve `general_settings.require_key_mcp_access_defined` satırını mevcut config'inize ekleyin. Bir küme bloğu:
+[deploy/litellm/mcp_servers.yaml](deploy/litellm/mcp_servers.yaml) içinde her küme için bir blok var. URL'leri kendi Route adreslerinizle değiştirin, kullanmadığınız blokları silin:
 
 ```yaml
-general_settings:
-  require_key_mcp_access_defined: true   # anahtar/takıma açıkça verilmeyen MCP sunucusu görünmez
-
 mcp_servers:
   ocp_prod:                               # araç öneki: ocp_prod-pods_log ("-" kullanmayın, LiteLLM reddeder)
     url: https://mlops-mcp-mlops-mcp.apps.prod.example.internal/mcp
@@ -376,27 +391,72 @@ mcp_servers:
 | Anahtar | Açıklama |
 |---|---|
 | blok adı (`ocp_prod`) | Sunucu adı ve araç öneki. Yalnız harf, rakam ve `_` kullanılabilir. |
-| `url` | Route adresi + `/mcp`. Aynı kümede `https://mlops-mcp.mlops-mcp.svc:8443/mcp`. |
+| `url` | Route adresi + `/mcp`. |
 | `transport` | `http` (Streamable HTTP). Açıkça yazın: API ile eklenen sunucularda varsayılan `sse`'dir ve bu sunucuda SSE yok. |
 | `server_id` | Sabit kimlik. Yazılmazsa URL'den türetilir ve URL değişince anahtar/takım yetkileri boşa düşer. |
 | `auth_type` / `auth_value` | `bearer_token` + kümenin reader token'ı (ortam değişkeninden). |
 | `access_groups` | Birden çok kümeyi tek grupta vermek için. |
 | `allowed_tools` | Gösterilecek araçlar (önek olmadan). Listede olmayan araç görünmez ve çağrılamaz. |
 
-### 3. TLS güveni
-
-- **Route kullanılıyorsa:** LiteLLM'in kümelerin router sertifikasına (genelde kurum CA'sı) güvenmesi gerekir.
-- **Aynı kümede Service kullanılıyorsa:** OpenShift service CA'sına güvenmesi gerekir. LiteLLM namespace'inde bir ConfigMap oluşturup `service.beta.openshift.io/inject-cabundle: "true"` anotasyonunu ekleyin; `service-ca.crt` anahtarı otomatik dolar.
-
-LiteLLM'in MCP istemcisi `SSL_CERT_FILE` ortam değişkenine bakar. Değişkene, kurum CA'sı ve service CA ile **public CA'ları birlikte** içeren bir bundle verin. Yalnız kurum CA'sını verirseniz, LiteLLM'in diğer dış bağlantıları kırılır.
+Token'ları yazın. Her token'ı o kümeye `oc login` olup alın (bkz. [Token](#token)):
 
 ```bash
-SSL_CERT_FILE=/etc/pki/mlops/bundle.pem
+cp deploy/litellm/tokens.env.example deploy/litellm/tokens.env
+# MCP_TOKEN_OCP_PROD=eyJhbGci...   (her küme için bir satır; adlar mcp_servers.yaml ile aynı)
 ```
+
+### 2. Uygulama
+
+LiteLLM'in çalıştığı kümeye login olun ve betiği çalıştırın:
+
+```bash
+oc login https://api.<litellm-kümesi>:6443
+./deploy/litellm/apply.sh
+# farklıysa: NAMESPACE=mlops-apps DEPLOYMENT=litellm CONTAINER=litellm ./deploy/litellm/apply.sh
+```
+
+Betik önce `tokens.env` dosyasında boş token var mı, `mcp_servers.yaml` dosyasının istediği her değişken var mı diye bakar; eksik varsa hiçbir şey yapmadan durur. Sonra `mlops-apps` içinde şunları yapar:
+
+1. ConfigMap `mlops-mcp-servers` oluşturur (`mcp_servers.yaml`). Pod'da `/etc/litellm-mcp/` altına bağlanır.
+2. Secret `mlops-mcp-tokens` oluşturur (`tokens.env`). Container'a `MCP_TOKEN_*` ortam değişkenleri olarak (`secretKeyRef`) eklenir.
+3. ConfigMap `mlops-mcp-trusted-ca` oluşturur. OpenShift bunu güvenilen CA bundle'ıyla doldurur. `/etc/litellm-mcp-ca/` altına bağlanır ve `SSL_CERT_FILE` bu dosyayı gösterir.
+   - `SSL_CERT_FILE` zaten başka bir değere ayarlıysa betik ona dokunmaz, yalnız uyarır. O durumda mevcut bundle'ın Route sertifikalarına güvenmesi gerekir.
+4. LiteLLM Deployment'ını yeniden başlatır.
+
+LiteLLM Deployment'ına yalnız ortam değişkeni ve volume eklenir, başka hiçbir şeye dokunulmaz. Betik tekrar çalıştırılabilir: token yenilerken veya yeni küme eklerken aynı komutu çalıştırın.
+
+> LiteLLM Helm ile kuruluysa bir sonraki `helm upgrade` bu eklemeleri silebilir. O durumda aynı env/volume tanımlarını Helm values dosyasına taşıyın veya betiği upgrade'den sonra yeniden çalıştırın.
+
+### 3. LiteLLM `config.yaml` (bir kerelik)
+
+LiteLLM'in kendi config dosyasına şu satırları ekleyin, sonra `apply.sh`'ı bir kez daha çalıştırın (yeniden başlatma için):
+
+```yaml
+include:
+  - /etc/litellm-mcp/mcp_servers.yaml
+
+general_settings:
+  require_key_mcp_access_defined: true   # mevcut general_settings bloğunun içine ekleyin
+```
+
+`require_key_mcp_access_defined: true`, anahtara veya takıma açıkça verilmeyen MCP sunucusunu görünmez yapar.
+
+### 4. TLS güveni
+
+`trusted-ca.yaml` ConfigMap'ine OpenShift'in Cluster Network Operator'ı `ca-bundle.crt` anahtarını koyar. İçinde sistem CA'ları ve kümenin ek güvenilen CA'sı (`proxy/cluster` `trustedCA`, genelde kurum CA'sı) bulunur.
+
+- Router sertifikaları kurum CA'sıyla imzalıysa başka bir şey gerekmez.
+- Router hâlâ OpenShift'in kendi ürettiği ingress sertifikasını kullanıyorsa o CA'yı kümenin ek güvenilen CA'sına eklemek gerekir:
+
+  ```bash
+  oc -n openshift-config-managed get cm default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}'
+  ```
+
+  Bu CA'yı `proxy/cluster` `trustedCA` içine ekleyin. Diğer kümelerin ingress CA'ları için de aynısı geçerli.
 
 Sertifika doğrulamasını kapatmayın (`ssl_verify: false` kullanmayın): token açık ağda gider.
 
-### 4. Kim hangi kümeyi görecek
+### 5. Kim hangi kümeyi görecek
 
 `require_key_mcp_access_defined: true` açıkken hiçbir anahtar, kendisine açıkça verilmeyen sunucuyu göremez.
 
@@ -419,17 +479,17 @@ curl -X POST "$LITELLM/key/generate" -H "Authorization: Bearer $MASTER" -H 'Cont
 
 > Bu ayar açıkken master key `/mcp-rest/tools/list` çağrısında `forbidden` alır. Bu beklenen bir davranıştır; sanal anahtar kullanın.
 
-### 5. Kullanım
+### 6. Kullanım
 
-**MCP istemcisi** (Claude Code, Cursor, LangGraph, OpenAI Agents SDK …):
+**MCP istemcisi** (GitHub Copilot, Claude Code, Cursor, LangGraph, OpenAI Agents SDK …):
 
 ```
-URL:    https://litellm.example.internal/mcp            (tüm izinli kümeler)
+URL:    https://litellm.example.internal/mcp            (anahtarın izinli olduğu tüm kümeler)
         https://litellm.example.internal/ocp_prod/mcp   (tek küme)
 Header: x-litellm-api-key: Bearer sk-...
 ```
 
-LiteLLM anahtarını `x-litellm-api-key` başlığında gönderin. `Authorization` başlığında göndermeyin.
+LiteLLM anahtarını `x-litellm-api-key` başlığında gönderin, `Authorization` başlığında göndermeyin. Copilot için hazır ayarlar: [GitHub Copilot'a ekleme](#github-copilota-ekleme).
 
 **REST ile deneme:**
 
@@ -439,13 +499,111 @@ curl -s -X POST "$LITELLM/mcp-rest/tools/call" -H "Authorization: Bearer $KEY" -
   -d '{"server_id":"ocp_prod","name":"pods_list_in_namespace","arguments":{"namespace":"team-risk-models"}}'
 ```
 
-**Bir modelle:** Ajan döngüsü örneği [test/e2e.py](test/e2e.py) `llm_check` içinde.
+**Kendi ajanınızda:** Ajan döngüsü örneği [test/e2e.py](test/e2e.py) `llm_check` içinde.
 
 1. Araçlar `/mcp-rest/tools/list` ile alınır.
 2. Model `/v1/chat/completions` ile hangi aracı çağıracağını seçer.
 3. Çağrı `/mcp-rest/tools/call` ile yine LiteLLM üzerinden yapılır.
 
 LiteLLM'in `/v1/responses` + `server_url: litellm_proxy` otomatik yürütmesi testte yalnız tek tur araç çağırdı. Çok adımlı işler (önce pod'u bul, sonra logunu oku) için istemci tarafında döngü kurun.
+
+## GitHub Copilot'a ekleme
+
+Copilot, MCP sunucusu olarak **LiteLLM'e** bağlanır, kümelere doğrudan bağlanmaz. Böylece kullanıcıda yalnız kendi LiteLLM anahtarı bulunur, küme token'ları LiteLLM'de kalır. Kişi hangi kümeleri görebiliyorsa (anahtarına tanımlı olanlar) yalnız onlar gelir.
+
+**Önkoşullar:**
+
+- Her kullanıcı için `object_permission` tanımlanmış bir LiteLLM sanal anahtarı (bkz. [Kim hangi kümeyi görecek](#5-kim-hangi-kümeyi-görecek)). Anahtarı ortam değişkeninde tutun: `export LITELLM_KEY=sk-...`
+- **Copilot Business/Enterprise kullanılıyorsa**, organizasyon yöneticisinin **"MCP servers in Copilot"** politikasını açması gerekir. Bu politika varsayılan olarak kapalı. Kurum bir MCP registry/allowlist kullanıyorsa LiteLLM adresi oraya eklenmeli.
+- LiteLLM adresinin sertifikası kurum CA'sıyla imzalıysa makinenin bu CA'ya güvenmesi gerekir (bkz. [TLS](#tls)).
+
+### Copilot CLI
+
+Ayar dosyası `~/.copilot/mcp-config.json` ([copilot/mcp-config.example.json](copilot/mcp-config.example.json)):
+
+```json
+{
+  "mcpServers": {
+    "openshift": {
+      "type": "http",
+      "url": "https://litellm.example.internal/mcp",
+      "headers": { "x-litellm-api-key": "Bearer ${LITELLM_KEY}" },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+```bash
+export LITELLM_KEY=sk-...
+copilot
+> /mcp list            # openshift: connected
+> prod'da team-fraud-models içinde çöken pod var mı, neden?
+```
+
+- **`${LITELLM_KEY}`:** Açılışta ortamdan okunur, anahtar dosyaya yazılmaz. Süslü parantezli yazın; düz `$LITELLM_KEY` desteklenmez.
+- **Tek küme:** URL'yi `…/ocp_prod/mcp` yapın. Birden çok kümeyi ayrı sunucu olarak da ekleyebilirsiniz (`ocp_prod`, `ocp_uat` …).
+- **Komutla ekleme:** `copilot mcp add --transport http --header "x-litellm-api-key: Bearer \${LITELLM_KEY}" openshift https://litellm.example.internal/mcp`. Anahtarı komuta açık yazmayın; hem shell geçmişine hem dosyaya düşer.
+- **Etkileşimli ekleme:** Copilot içinde `/mcp add` formu da var: Name, Type: HTTP, URL ve HTTP Headers alanlarını doldurup Ctrl+S.
+- **Repo bazında ayar:** Repo kökünde `.mcp.json` veya `.github/mcp.json` (aynı biçim) de okunur. Bu dosyalar yalnız klasöre güven onayı verildikten sonra yüklenir.
+- **Onay sormadan çalıştırma:**
+  - `copilot --allow-tool='openshift'` bu sunucunun tüm araçlarına izin verir. Tüm araçlar zaten salt-okunur.
+  - `--allow-tool='openshift(ocp_prod-pods_log)'` gibi tek araç da verilebilir.
+  - Etkileşimsiz kullanım: `copilot -p "…" --allow-tool='openshift'`.
+- **Kontrol:** `/mcp get openshift` araçları gösterir. `copilot --log-level debug` ile ayrıntılı log alınır; loglar `~/.copilot/logs/` altında.
+
+Testte gerçek bir Copilot CLI (1.0.128) oturumu bu ayarla test kümesindeki LiteLLM'e bağlandı. `pods_list_in_namespace` ve `pods_log` araçlarını çağırıp çöken pod'u ve sebebini buldu (`fraud_features_daily not found`).
+
+### VS Code (Copilot Chat, Agent modu)
+
+İki yol var:
+
+**a) Copilot CLI ile ortak ayar (önerilen).** VS Code'un yeni "Copilot harness" altyapısı aynı `~/.copilot/mcp-config.json` dosyasını okur. CLI için yaptığınız ayar VS Code'da da görünür. `LITELLM_KEY` değişkeninin VS Code'u başlatan ortamda tanımlı olması gerekir; macOS'ta VS Code'u terminalden `code .` ile açmak en kolayı.
+
+**b) Repo veya profil bazında `.vscode/mcp.json`.** Bu yöntem anahtarı ilk açılışta sorar ve VS Code'un güvenli deposunda saklar ([copilot/vscode-mcp.example.json](copilot/vscode-mcp.example.json)):
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "litellm-key", "description": "LiteLLM API key (sk-...)", "password": true }
+  ],
+  "servers": {
+    "openshift": {
+      "type": "http",
+      "url": "https://litellm.example.internal/mcp",
+      "headers": { "x-litellm-api-key": "Bearer ${input:litellm-key}" }
+    }
+  }
+}
+```
+
+VS Code dokümanı bu `servers` biçimini "Local harness" olarak eski sayıyor ve Şubat 2027'de kaldırılacağını söylüyor. Yeni kurulumlarda (a) yolunu tercih edin.
+
+Kullanım:
+
+- Chat panelinde **Agent** modunu seçin. **Tools** düğmesinden `openshift` araçlarının açık olduğunu görün; istemediğiniz aracı (örneğin `pods_log`) oradan kapatabilirsiniz.
+- Sunucuyu yönetmek için **"MCP: List Servers"** komutunu kullanın: Start, Restart, Show Output.
+
+Araç sayısı sınırı: VS Code istek başına en çok 128 aracı kabul eder. 5 küme × 12 araç = 60 olduğu için sığar.
+
+### JetBrains ve Visual Studio
+
+- **JetBrains (IntelliJ, PyCharm …):** Copilot Chat → Agent → "Add MCP Tools" ile `mcp.json` açılır. Biçimi şöyle:
+
+  ```json
+  {"servers": {"openshift": {"url": "https://litellm.example.internal/mcp",
+                             "requestInit": {"headers": {"x-litellm-api-key": "Bearer sk-..."}}}}}
+  ```
+
+  Ortam değişkeni desteği belgelenmediği için anahtar dosyaya açık yazılır; dosyayı paylaşmayın.
+- **Visual Studio 2022 (17.14+):** `.mcp.json` dosyasında `servers` → `type: "http"`, `url`, `headers` alanları kullanılır. Biçimi VS Code'un (b) yoluyla aynıdır.
+
+> JetBrains ve Visual Studio biçimleri GitHub dokümanından alındı, burada denenmedi.
+
+### TLS
+
+- **Copilot CLI:** İşletim sisteminin sertifika deposuna güvenir (macOS Keychain, Windows sertifika deposu). Kurum CA'sı depoda değilse `export NODE_EXTRA_CA_CERTS=/path/kurum-ca.pem` kullanın.
+- **Proxy:** Kurum proxy'si varsa `HTTPS_PROXY` ve `NO_PROXY` değişkenleri geçerlidir. İç LiteLLM adresini `NO_PROXY` listesine eklemek gerekebilir.
 
 ## Parametreler
 
@@ -538,7 +696,8 @@ oc auth can-i list pods --as $SA -A                         # yes
 ```bash
 ./test/kind/up.sh       # kümeler + template + sahte veri + port-forward (localhost:18441-18443)
 ./test/litellm/up.sh    # LiteLLM v1.113.5 + Postgres, 3 MCP sunucusu kayıtlı (127.0.0.1:14000)
-python3 test/e2e.py     # 211 kontrol (+1: --llm)
+./test/kind/litellm-incluster.sh   # isteğe bağlı: mlops-apps içinde LiteLLM + deploy/litellm/apply.sh
+python3 test/e2e.py     # 217 kontrol (+1: --llm)
 ```
 
 `e2e.py` neleri kontrol eder:
@@ -549,7 +708,10 @@ python3 test/e2e.py     # 211 kontrol (+1: --llm)
 - Okuma araçları sahte veride doğru sonuç döner: pod, log, event, node ve `deploy/extra` ile açılan özel bir kaynak (CRD).
 - Reader kimliği 24 `can-i` sorgusundan geçer. Örneğin `exec`, `portforward`, `nodes/proxy`, `serviceaccounts/token`, `impersonate`, ConfigMap, Route ve BuildConfig yetkileri yok.
 - Başka namespace'teki bir pod MCP portuna erişemez (NetworkPolicy).
-- LiteLLM üzerinden:
+- `mlops-apps` içindeki LiteLLM üzerinden (`deploy/litellm/apply.sh` ile bağlanmış, Copilot'un kullandığı `/mcp` ucu):
+  - 3 kümenin 36 aracı önekli görünür (`ocp_prod-pods_log` …), her kümeye çağrı gider.
+  - Secret reddedilir, LiteLLM anahtarı olmayan istek reddedilir.
+- Docker'daki LiteLLM üzerinden:
   - 3 küme ve 36 araç görünür, yalnız okuma araçları.
   - Yalnız prod yetkili anahtar dev'e erişemez.
   - Yetkisiz anahtar hiçbir sunucuya erişemez.
@@ -607,7 +769,11 @@ Ayrıntılar ve bağımsız test sonuçları: [docs/guvenlik-incelemesi.md](docs
 | LiteLLM `forbidden` (master key ile) | `require_key_mcp_access_defined: true` açık. Yetki tanımlanmış bir sanal anahtar kullanın. |
 | LiteLLM `unreachable` / `ConnectError` | TLS güveni eksik (`SSL_CERT_FILE`), Route IP allowlist'i LiteLLM'in egress IP'sini içermiyor, ya da URL'nin sonunda `/mcp` yok. |
 | `CERTIFICATE_VERIFY_FAILED: Missing Authority Key Identifier` | Python 3.13+ eksik uzantılı sertifikaları reddeder. service-ca ve kurum CA sertifikalarında bu sorun olmaz. Elle sertifika üretiyorsanız `subjectKeyIdentifier`/`authorityKeyIdentifier` ekleyin. |
-| `Authentication failed - check cluster credentials` | Token'ın süresi dolmuş veya token başka kümeye ait. |
+| `Authentication failed - check cluster credentials` | Token'ın süresi dolmuş veya token başka kümeye ait. Yeni token'ı `tokens.env` dosyasına yazıp `apply.sh` komutunu çalıştırın. |
+| `apply.sh`: `empty token(s)` / `needs MCP_TOKEN_…` | `tokens.env` dosyasında boş satır var veya `mcp_servers.yaml` dosyasının istediği değişken eksik. |
+| LiteLLM açılışta `Included file not found` | `include:` satırı eklenmiş ama `apply.sh` henüz çalışmamış (volume yok). Betiği çalıştırın. |
+| Copilot CLI: `Third-party MCP servers are disabled by your organization's Copilot policy` | Organizasyon yöneticisi "MCP servers in Copilot" politikasını açmalı. |
+| Copilot `/mcp list`: `failed` | `LITELLM_KEY` tanımlı değil, anahtarın MCP yetkisi yok, ya da kurum CA'sı güvenilir değil (`NODE_EXTRA_CA_CERTS`). Ayrıntı: `copilot --log-level debug`. |
 | Pod başlamıyor: `unknown flag` / `unknown key` | v0.2.0 yalnız TOML okur, CLI bayrağı kabul etmez. Bilinmeyen TOML anahtarında da başlamaz. |
 | `pods_top` / `nodes_top` hata | Kümede metrics API yok veya `metrics.k8s.io` yetkisi eksik. |
 

@@ -37,7 +37,7 @@ parameters:
     value: quay.io/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
   - name: LITELLM_NAMESPACE
     description: Namespace of LiteLLM when it runs in THIS cluster (NetworkPolicy lets it in). Leave the default if LiteLLM is in another cluster.
-    value: litellm
+    value: mlops-apps
   - name: DISABLED_TOOLS
     description: Extra tools to hide, TOML string list without brackets. nodes_log/nodes_stats_summary need nodes/proxy, which is never granted.
     value: '"nodes_log", "nodes_stats_summary"'
