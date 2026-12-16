@@ -199,15 +199,36 @@ Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, 
 - Her kümede `cluster-admin` yetkisi. Template bir ClusterRole ve ClusterRoleBinding oluşturuyor.
 - `oc` CLI.
 - **İmaj build almak gerekmez.** Upstream hazır imaj yayınlıyor: `quay.io/containers/kubernetes_mcp_server`. İmaj UBI9-minimal tabanlı, non-root (UID 65532) ve amd64 ile arm64 için çok mimarili. Template bu imajı olduğu gibi kullanır. Kümeye özgü her şey (ayarlar, TLS, yetkiler) Template parametrelerinden, ConfigMap'ten ve Secret'tan gelir, imajın içinde kümeye özel hiçbir şey yok. Bu yüzden tek imaj tüm kümelerde çalışır.
-- Kapalı ağ için imaj iç registry'ye aynalanmalı. Digest değişmez:
+- **İç registry (Nexus) kullanılacaksa:** `IMAGE` parametresine Nexus adresini yazın, digest'i koruyun:
 
-  ```bash
-  oc image mirror \
-    quay.io/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0 \
-    nexus.example.internal/mlops/kubernetes_mcp_server:v0.2.0
+  ```dotenv
+  IMAGE=nexus.example.internal:8443/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
   ```
 
-  Ardından parametre dosyasında `IMAGE=nexus.example.internal/mlops/kubernetes_mcp_server@sha256:2435ff…83e0` yazın. Etiketi değil, **digest'i** kullanın.
+  İmajın Nexus'a nasıl alındığı digest'i etkiler:
+
+  | Yöntem | Digest |
+  |---|---|
+  | Nexus, quay.io için **proxy repo** | Aynı kalır, yukarıdaki digest çalışır. |
+  | `skopeo copy --all` veya `oc image mirror` | Aynı kalır, tüm mimariler kopyalanır. |
+  | Elle `docker pull` + `tag` + `push` | **Değişir.** Yalnız tek mimari push'lanır. Nexus'taki yeni digest'i yazın. |
+
+  ```bash
+  skopeo copy --all \
+    docker://quay.io/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0 \
+    docker://nexus.example.internal:8443/containers/kubernetes_mcp_server:v0.2.0
+  skopeo inspect docker://nexus.example.internal:8443/containers/kubernetes_mcp_server:v0.2.0 | grep Digest   # kontrol
+  ```
+
+  Nexus kimlik doğrulaması istiyorsa ve kümenin global pull secret'ında tanımlı değilse:
+
+  ```bash
+  oc -n mlops-mcp create secret docker-registry nexus-pull --docker-server=nexus.example.internal:8443 \
+    --docker-username=... --docker-password=...
+  oc -n mlops-mcp secrets link mlops-mcp nexus-pull --for=pull
+  ```
+
+  Yalnız etiket (`:v0.2.0`) yazmak da çalışır. Ama biri Nexus'ta aynı etiketi üzerine yazarsa kümede farklı kod çalışır; digest bunu önler.
 
 ### 1. Parametre dosyası
 
@@ -220,7 +241,7 @@ cp deploy/params/example.env deploy/params/ocp-prod.env   # .gitignore: gerçek 
 ```dotenv
 CLUSTER_NAME=ocp-prod
 NAMESPACE=mlops-mcp
-IMAGE=nexus.example.internal/mlops/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
+IMAGE=nexus.example.internal:8443/containers/kubernetes_mcp_server@sha256:2435ffc744a763df4df29369b222ff4dac98a23ac10493ecf464b7ececd483e0
 LITELLM_NAMESPACE=litellm                       # LiteLLM bu kümedeyse namespace'i; değilse dokunmayın
 ALLOWED_SOURCE_CIDRS=10.20.30.40/32 10.20.30.41/32   # LiteLLM kümesinin çıkış (egress) IP'leri
 ROUTE_HOST=                                     # boş: <name>-<namespace>.apps.<küme domain>
