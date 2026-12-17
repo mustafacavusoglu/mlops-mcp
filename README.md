@@ -21,6 +21,7 @@ Kendi kodumuz yok, bakımı yapılacak bir sunucu da yok.
 | [deploy/litellm/](deploy/litellm/) | LiteLLM tarafı (`mlops-apps`): küme listesi, token'lar, CA, `apply.sh` |
 | [copilot/](copilot/) | Copilot CLI ve VS Code için hazır MCP ayarları |
 | [test/](test/) | kind kümeleri + LiteLLM ile sahte veride uçtan uca testler |
+| [docs/varsayilan-kurulumla-farklar.md](docs/varsayilan-kurulumla-farklar.md) | Sunucunun varsayılan hâli ile bizim kurulum arasındaki farklar ve nedenleri |
 | [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md) | Bağımsız güvenlik testi raporu |
 
 ```mermaid
@@ -107,6 +108,8 @@ Birbirinden bağımsız katmanlar var. Biri hatalı olsa bile diğerleri yazmay�
 | 5 | **Kimlik doğrulama** | `/mcp` her istekte `Authorization: Bearer` ister (yoksa 401). Token Kubernetes API'ye olduğu gibi gider, doğrulamayı API sunucusu yapar. Pod'un kendi ServiceAccount'una hiçbir rol bağlı değil. | `require_oauth`, `cluster_auth_mode = "passthrough"` |
 | 6 | **Ağ** | NetworkPolicy yalnız OpenShift router'ını ve (aynı kümedeyse) LiteLLM namespace'ini içeri alır. Route'ta IP allowlist ve hız sınırı var, TLS uçtan uca (reencrypt + service-ca). Metrics portu (9090) dışarı açık değil. | Template + Route template |
 | 7 | **Pod sertleştirme** | non-root, `readOnlyRootFilesystem`, tüm capability'ler düşürülmüş, `seccomp: RuntimeDefault`, imaj digest ile sabit. OpenShift `restricted-v2` SCC ile çalışır. | Template |
+
+Sunucunun varsayılan hâlinde bu katmanların çoğu kapalı: yazma açık, kimlik doğrulama yok, Secret'lar okunabilir. Madde madde karşılaştırma: [docs/varsayilan-kurulumla-farklar.md](docs/varsayilan-kurulumla-farklar.md).
 
 Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (217 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
 
