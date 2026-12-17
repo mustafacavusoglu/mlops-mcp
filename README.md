@@ -88,6 +88,7 @@ Kurulumdan önce ve sonra bakılacaklar. Ayrıntılar bağlantılı bölümlerde
 - [ ] **LiteLLM ayarı:** LiteLLM `config.yaml` dosyasına `include: [/etc/litellm-mcp/mcp_servers.yaml]` ve `require_key_mcp_access_defined: true` eklendi, ardından `apply.sh` bir kez daha çalıştırıldı. → [LiteLLM config](#3-litellm-configyaml-bir-kerelik)
 - [ ] **Sertifika güveni:** Router sertifikaları kurum CA'sıyla imzalı. Değilse, OpenShift'in kendi ingress CA'sı kümenin güvenilen CA listesine (`proxy/cluster` `trustedCA`) eklendi. → [TLS güveni](#4-tls-güveni)
 - [ ] **Helm:** LiteLLM Helm ile kuruluysa `apply.sh`'ın eklediği env ve volume tanımları values dosyasına taşındı. Yoksa bir sonraki `helm upgrade` bunları siler. → [Uygulama](#2-uygulama)
+- [ ] **Secret erişimi:** `oc -n mlops-apps policy who-can get secrets` çıktısı kontrol edildi. Token'ları yalnız MLOps ekibi okuyabiliyor. → [Uyarı](#güvenlik-notları-ve-sınırlar)
 - [ ] **Anahtarlar:** Kullanıcı ve takım anahtarlarına `object_permission` verildi (hangi kümeler). Kişi bazında hız sınırı istiyorsanız `rpm_limit` de verin. → [Kim hangi kümeyi görecek](#5-kim-hangi-kümeyi-görecek)
 
 **Copilot kullanılacaksa**
@@ -783,6 +784,25 @@ kind delete clusters ocp-prod ocp-uat ocp-dev
 ## Güvenlik notları ve sınırlar
 
 Ayrıntılar ve bağımsız test sonuçları: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
+
+> [!WARNING]
+> **1. Token'lar `mlops-apps` namespace'inde duruyor. Asıl risk bu.**
+>
+> Küme token'ları `mlops-apps` içindeki `mlops-mcp-tokens` Secret'ında. Bu namespace'te Secret okuma yetkisi olan herkes token'ları alıp MCP'yi doğrudan kullanabilir. Örneğin `edit` rolüne sahip bir geliştirici bunu yapabilir.
+>
+> Token yalnız okuyabildiği için hiçbir şeyi değiştiremez. Ama reader rolünün okuyabildiği her şeyi **tüm kümelerde** okuyabilir. Kimlerin Secret okuyabildiğini kontrol edin:
+>
+> ```bash
+> oc -n mlops-apps policy who-can get secrets
+> ```
+>
+> Listede ekip dışından kişi veya ServiceAccount varsa en temiz çözüm, LiteLLM'i yalnız MLOps ekibinin erişebildiği ayrı bir namespace'e taşımaktır. Bu durumda `deploy/litellm/apply.sh` komutunu `NAMESPACE=<yeni-namespace>` ile çalıştırın.
+>
+> **2. NetworkPolicy `mlops-apps` namespace'inin tamamını içeri alıyor.**
+>
+> MCP pod'unun NetworkPolicy'si, router'a ek olarak `LITELLM_NAMESPACE` (varsayılan `mlops-apps`) içindeki **her pod'u** içeri alıyor. Bu namespace'te LiteLLM dışında başka uygulamalar da çalışıyor.
+>
+> Bu uygulamalar token olmadan yalnız 401 alır, yani veri sızmaz. Ama gereksiz bir kapı açık kalıyor. LiteLLM her kümeye Route üzerinden gittiği için bu kurala gerek yok; pod'a yalnız router'ın ulaşması yeterli.
 
 - **Okuma küme geneli.** Reader rolü bir ClusterRoleBinding ile bağlı, yani listedeki kaynaklar tüm namespace'lerde okunur. Belirli namespace'lerle sınırlamak için iki adım yeter:
   1. `mlops-mcp-mlops-mcp-reader` ClusterRoleBinding'ini silin.
