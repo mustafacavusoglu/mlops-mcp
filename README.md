@@ -114,7 +114,7 @@ Birbirinden bağımsız katmanlar var. Biri hatalı olsa bile diğerleri yazmay�
 
 Sunucunun varsayılan hâlinde bu katmanların çoğu kapalı: yazma açık, kimlik doğrulama yok, Secret'lar okunabilir. Madde madde karşılaştırma: [docs/varsayilan-kurulumla-farklar.md](docs/varsayilan-kurulumla-farklar.md).
 
-Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (250 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
+Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (260 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
 
 ## Neler yapılabilir
 
@@ -287,16 +287,33 @@ Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, 
 - Sunucu Thanos'a **çağıranın token'ıyla** gider (`auth_mode = "header"`). Kümede çağıran LiteLLM'in reader token'ıdır. Thanos önündeki kube-rbac-proxy bu token'ın `cluster-monitoring-view` yetkisini kontrol eder. Yetkisi olmayan token 403 alır; bu testte doğrulandı.
 - TLS, OpenShift'in pod'a koyduğu service CA ile doğrulanır. Sertifika doğrulamasını kapatma seçeneği sunucuda yok.
 - `read_only` modunda susturma (silence) oluşturma, güncelleme ve silme araçları yüklenmez.
-- `guardrails = "all"` pahalı veya her şeyi tarayan sorguları reddeder. Örnekler:
-  - `{__name__=~".+"}` gibi tüm metrikleri tarayan sorgular,
-  - label seçicisi olmayan sorgular,
-  - çok yüksek kardinaliteli metrikler.
+- `guardrails = "all"` bazı tehlikeli sorgu kalıplarını reddeder. Model bu durumda sorguya label ekleyip tekrar dener. Reddedilenler:
+  - açık `__name__` eşleyicisi (`{__name__=~".+"}`),
+  - label seçicisi olmayan metrik sorgusu,
+  - çok yüksek kardinaliteli metrik,
+  - çok değerli bir label üzerinde geniş regex. Eşik `max_label_cardinality` = 500; az değerli label'da `{model=~".*"}` geçer.
 
-  Model, sorguya label ekleyerek tekrar dener. Az değerli bir label üzerindeki geniş regex'e (`{model=~".*"}`) izin verilir; eşik `max_label_cardinality` = 500.
+> [!WARNING]
+> **Guardrail tam bir DoS koruması değil.** Fable testinde şu sorgular guardrail'den geçti ve Thanos'ta tüm veriyi taradı:
+> - `{job!=""}`
+> - `count by (__name__)({job=~".+"})`
+> - uzun aralıklı alt sorgular (`[30d:1s]`)
+>
+> `get_series`, `get_label_names`, `get_label_values` ve `list_metrics` araçlarında guardrail hiç çalışmıyor. Paylaşılan prod Thanos'u açmadan önce:
+> - Metrik kullanacak LiteLLM anahtarlarına `rpm_limit` verin.
+> - Router hız sınırını (`ROUTE_RATE_HTTP`) düşük tutun.
+> - Thanos Querier tarafında sorgu zaman aşımı ve eşzamanlılık sınırlarının ayarlı olduğunu kontrol edin.
 
 **Bilmeniz gerekenler:**
 
-- **Kapsam:** `cluster-monitoring-view` kümedeki **tüm** namespace'lerin metriklerini okutur. Metriklerde parola bulunmaz, ama pod, namespace ve model adları ile trafik ve kaynak kullanımı görünür.
+- **Kapsam:** `cluster-monitoring-view` kümedeki **tüm** namespace'lerin metriklerini okutur. Metriklerde Secret değeri bulunmaz. Ama şunlar görünür:
+  - pod, namespace ve model adları, trafik ve kaynak kullanımı,
+  - kube-state-metrics üzerinden **Secret, ConfigMap ve ServiceAccount adları**, pod label'ları, imaj adları.
+
+  Uygulamalar metrik label'larına kişisel veri koyuyorsa (müşteri no, e-posta vb.) bu veri de modele gider (KVKK). Sunucu namespace bazında daraltma yapamaz.
+- **Güvenilmeyen veri:** Metrik label'larını, logları ve event'leri kümedeki iş yükleri yazar. Fable, kötü niyetli bir exporter'ın label'larına koyduğu "talimatların" modele olduğu gibi ulaştığını gösterdi (prompt injection). Bu yüzden `server_instructions` modele bu verilerin güvenilmez olduğunu söylüyor. Asıl güvence, hiçbir yazma aracı olmaması: model kandırılsa bile değiştirebileceği bir şey yok.
+- **İlk kurulumda kontrol:** Guardrail her sorguda Thanos'un `/api/v1/status/tsdb` ucunu çağırır. Eski Thanos Querier sürümlerinde (< 0.40) bu uç yoksa her sorgu hata verir. Böyle olursa guardrail'i tamamen kapatmayın (`"none"` kullanmayın); yalnız o kontrolü kapatın: `guardrails = "!tsdb"`.
+- **`PROMETHEUS_URL` yalnız küme içi servis olmalı.** Sunucunun Prometheus istemcisi yönlendirmeleri (redirect) izler ve token'ı yeni adrese de gönderir. Bu adres dış veya güvenilmeyen bir adres olursa token oraya gidebilir (Fable LOW L1).
 - **`create` fiili:** Rolde `prometheuses/api` üzerinde `create` fiili görünür. Bu yalnız Thanos'un HTTP POST ile gelen sorguyu yetkilendirme biçimidir, kümede hiçbir şey oluşturmaz.
 - **Alertmanager:** `get_alerts` ve `get_silences` için `ALERTMANAGER_URL` ayarlanmalı ve bu iki araç `DISABLED_TOOLS` listesinden çıkarılmalı. Ayrıca Alertmanager okuma yetkisi gerekir. Bu yol test ortamında denenmedi.
 - **Merkezi Thanos:** Küme dışındaki merkezi bir Thanos (`PROMETHEUS_URL` ile verilen) reader token'ını tanımıyorsa çalışmaz. Sunucu yalnız iki şekilde kimlik gösterebiliyor: çağıranın token'ı veya kendi ServiceAccount'u. Her kümenin kendi `thanos-querier`'ını kullanmak en sorunsuz yol.
@@ -473,6 +490,8 @@ mcp_servers:
     description: "OpenShift prod cluster (read-only)"
     auth_type: bearer_token               # → Authorization: Bearer <auth_value>
     auth_value: os.environ/MCP_TOKEN_OCP_PROD
+    static_headers:                       # reader token'ını sabitler (aşağıya bakın)
+      Authorization: os.environ/MCP_TOKEN_OCP_PROD
     access_groups: [openshift_readonly]
     allowed_tools: [api_resources_list, events_list, namespaces_list, projects_list, nodes_top,
                     pods_list, pods_list_in_namespace, pods_get, pods_log, pods_top,
@@ -486,6 +505,7 @@ mcp_servers:
 | `transport` | `http` (Streamable HTTP). Açıkça yazın: API ile eklenen sunucularda varsayılan `sse`'dir ve bu sunucuda SSE yok. |
 | `server_id` | Sabit kimlik. Yazılmazsa URL'den türetilir ve URL değişince anahtar/takım yetkileri boşa düşer. |
 | `auth_type` / `auth_value` | `bearer_token` + kümenin reader token'ı (ortam değişkeninden). |
+| `static_headers.Authorization` | **Aynı token, değiştirilmeden.** LiteLLM bir istemcinin `x-mcp-<sunucu>-authorization` başlığıyla kendi token'ını göndermesine izin veriyor; normalde bu token `auth_value`'nun yerine geçer (Fable M1). `static_headers` en son uygulandığı için istemci ne gönderirse göndersin kümeye her zaman reader kimliği gider. `apply.sh` token'ları bu yüzden `Bearer <token>` biçiminde saklar. Testte 5 farklı başlık ve admin token'ıyla denendi, hepsinde reader kimliği kaldı. |
 | `access_groups` | Birden çok kümeyi tek grupta vermek için. |
 | `allowed_tools` | Gösterilecek araçlar (önek olmadan). Listede olmayan araç görünmez ve çağrılamaz. |
 
@@ -726,6 +746,13 @@ Araç sayısı sınırı: VS Code istek başına en çok 128 aracı kabul eder. 
 | `ROUTE_RATE_HTTP` | `150` | Kaynak IP başına 3 saniyede en çok HTTP isteği. |
 | `NAMESPACE`, `NAME` | `mlops-mcp` | Ana template ile aynı olmalı. |
 
+Parametre değerleri `config.toml` içine doğrudan yazılır. Değerlere çift tırnak (`"`) ya da satır sonu koymayın. `DISABLED_TOOLS`, `TOOLSETS` ve `EXTRA_DENIED_RESOURCES` bunun istisnası; onların biçimi yukarıda anlatıldığı gibi. Kritik anahtarlar (`read_only`, `require_oauth`, `denied_resources`) parametreyle ezilmeye çalışılırsa sunucu başlamaz. Yine de uygulamadan önce oluşan ayarı kontrol edin:
+
+```bash
+oc process -f deploy/mlops-mcp.template.yaml --param-file=deploy/params/<küme>.env --ignore-unknown-parameters \
+  -o jsonpath='{.items[?(@.kind=="ConfigMap")].data.config\.toml}'
+```
+
 İki template de aynı parametre dosyasıyla çalışır. Her birinin tanımadığı parametreler için `--ignore-unknown-parameters` kullanılır.
 
 ## config.toml anahtarları
@@ -792,7 +819,7 @@ oc auth can-i list pods --as $SA -A                         # yes
 ./test/kind/up.sh       # kümeler + template + sahte veri + port-forward (localhost:18441-18443)
 ./test/litellm/up.sh    # LiteLLM v1.113.5 + Postgres, 3 MCP sunucusu kayıtlı (127.0.0.1:14000)
 ./test/kind/litellm-incluster.sh   # isteğe bağlı: mlops-apps içinde LiteLLM + deploy/litellm/apply.sh
-python3 test/e2e.py     # 250 kontrol (+1: --llm)
+python3 test/e2e.py     # 260 kontrol (+1: --llm)
 ```
 
 `e2e.py` neleri kontrol eder:
@@ -812,6 +839,7 @@ python3 test/e2e.py     # 250 kontrol (+1: --llm)
 - `mlops-apps` içindeki LiteLLM üzerinden (`deploy/litellm/apply.sh` ile bağlanmış, Copilot'un kullandığı `/mcp` ucu):
   - 3 kümenin 42 aracı önekli görünür (`ocp_prod-pods_log` …), her kümeye çağrı gider. PromQL sorgusu da LiteLLM üzerinden çalışır.
   - Secret reddedilir, LiteLLM anahtarı olmayan istek reddedilir.
+- Her iki LiteLLM'de: İstemci `x-mcp-…-authorization` gibi başlıklarla admin token'ı gönderse bile kümeye reader kimliği gider (5 başlık × 2 LiteLLM).
 - Docker'daki LiteLLM üzerinden:
   - 3 küme görünür, yalnız okuma araçları.
   - Yalnız prod yetkili anahtar dev'e erişemez.

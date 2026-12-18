@@ -17,6 +17,10 @@ mcp_servers:
     description: "OpenShift ocp-prod (read-only)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_PROD
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_PROD
     access_groups: [openshift_readonly]
     allowed_tools: &read_tools
       - api_resources_list
@@ -45,6 +49,10 @@ mcp_servers:
     description: "OpenShift ocp-uat (read-only)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_UAT
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_UAT
     access_groups: [openshift_readonly]
     allowed_tools: *read_tools
   ocp_dev:
@@ -54,5 +62,9 @@ mcp_servers:
     description: "OpenShift ocp-dev (read-only)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_DEV
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_DEV
     access_groups: [openshift_readonly]
     allowed_tools: *read_tools

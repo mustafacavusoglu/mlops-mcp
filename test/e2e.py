@@ -226,7 +226,24 @@ def litellm_checks():
     check("prod-only key: ocp_dev refused", s in (401, 403, 404) and "team-risk-models" not in body, f"{s} {body}")
     s, body = lcall(none_key, "ocp_prod", "namespaces_list", {})
     check("key without MCP grant refused", s in (401, 403, 404) and "team-risk-models" not in body, f"{s} {body}")
+    override_checks(LITELLM, "docker LiteLLM")
     return all_key
+
+
+def override_checks(base, label):
+    """Fable finding M1: a client header x-mcp-<server>-authorization used to replace LiteLLM's reader token.
+    static_headers now pin it; whatever the client sends, the cluster sees the reader identity."""
+    admin = (WORK / "ocp-prod.admin.token").read_text().strip()
+    auth = {"Authorization": f"Bearer {MASTER}"}
+    http(f"{base}/key/delete", {"key_aliases": ["e2e-override"]}, auth)
+    _, body = http(f"{base}/key/generate", {"key_alias": "e2e-override", "object_permission": {"mcp_access_groups": ["openshift_readonly"]}}, auth)
+    key = json.loads(body)["key"]
+    crb = {"server_id": "ocp_prod", "name": "resources_list", "arguments": {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding"}}
+    for hdr in ("x-mcp-ocp_prod-authorization", "x-mcp-openshift_readonly-authorization", "x-mcp-authorization",
+                "x-mcp-auth", "x-mcp-ocp_prod-kubernetes-authorization"):
+        s, out = http(f"{base}/mcp-rest/tools/call", crb, {"Authorization": f"Bearer {key}", hdr: f"Bearer {admin}"})
+        check(f"{label}: {hdr} with an admin token does not replace the reader identity",
+              "cluster-admin" not in out and "forbidden" in out and "mlops-mcp-reader" in out, out[:300])
 
 
 def incluster_checks():
@@ -267,6 +284,7 @@ def incluster_checks():
         check(f"{c}: call through in-cluster LiteLLM", "fraud-detector-v1" in json.dumps(r), r)
     r = rpc("tools/call", {"name": "ocp_prod-resources_get", "arguments": {"apiVersion": "v1", "kind": "Secret", "namespace": "team-risk-models", "name": "model-registry-credentials"}})
     check("Secret refused through MCP endpoint", SECRET_VALUE not in json.dumps(r), r)
+    override_checks(base, "in-cluster LiteLLM")
     h2 = {k: v for k, v in h.items() if k != "x-litellm-api-key"}
     s, _ = http(f"{base}/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, h2)
     check("MCP endpoint without LiteLLM key refused", s in (401, 403), s)

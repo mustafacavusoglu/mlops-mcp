@@ -16,6 +16,10 @@ mcp_servers:
     description: "OpenShift prod cluster (read-only: pods, logs, events, resources; no Secrets)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_PROD
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_PROD
     access_groups: [openshift_readonly]
     # Defense in depth: even if a future server version adds a tool, LiteLLM only exposes these.
     allowed_tools: &read_tools
@@ -46,6 +50,10 @@ mcp_servers:
     description: "OpenShift prod2 cluster (read-only)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_PROD2
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_PROD2
     access_groups: [openshift_readonly]
     allowed_tools: *read_tools
 
@@ -56,6 +64,10 @@ mcp_servers:
     description: "OpenShift UAT cluster (read-only)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_UAT
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_UAT
     access_groups: [openshift_readonly]
     allowed_tools: *read_tools
 
@@ -66,6 +78,10 @@ mcp_servers:
     description: "OpenShift test cluster (read-only)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_TEST
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_TEST
     access_groups: [openshift_readonly]
     allowed_tools: *read_tools
 
@@ -76,5 +92,9 @@ mcp_servers:
     description: "OpenShift dev cluster (read-only)"
     auth_type: bearer_token
     auth_value: os.environ/MCP_TOKEN_OCP_DEV
+    # Pins the reader token: static_headers are applied last, so a client header like
+    # x-mcp-<server>-authorization cannot swap in another token (e.g. a user's own admin token).
+    static_headers:
+      Authorization: os.environ/MCP_TOKEN_OCP_DEV
     access_groups: [openshift_readonly]
     allowed_tools: *read_tools

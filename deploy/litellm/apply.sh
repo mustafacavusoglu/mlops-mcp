@@ -35,7 +35,9 @@ o get deploy "$DEPLOYMENT" >/dev/null
 [ -n "$CONTAINER" ] || CONTAINER=$(o get deploy "$DEPLOYMENT" -o jsonpath='{.spec.template.spec.containers[0].name}')
 
 o create configmap mlops-mcp-servers --from-file=mcp_servers.yaml="$SERVERS_FILE" --dry-run=client -o yaml | o apply -f -
-o create secret generic mlops-mcp-tokens --from-env-file="$TOKENS_FILE" --dry-run=client -o yaml | o apply -f -
+# Values are stored as "Bearer <token>": static_headers sends them verbatim, auth_value strips the prefix.
+o create secret generic mlops-mcp-tokens \
+  --from-env-file=<(sed -E 's/^([A-Z0-9_]+)=(Bearer )?/\1=Bearer /' "$TOKENS_FILE") --dry-run=client -o yaml | o apply -f -
 o apply -f trusted-ca.yaml
 
 o set env "deploy/$DEPLOYMENT" -c "$CONTAINER" --from=secret/mlops-mcp-tokens
