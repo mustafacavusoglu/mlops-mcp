@@ -20,6 +20,7 @@ Kendi kodumuz yok, bakımı yapılacak bir sunucu da yok.
 | [deploy/extra/](deploy/extra/) | Özel kaynaklara (CRD) ek okuma yetkisi örneği |
 | [deploy/litellm/](deploy/litellm/) | LiteLLM tarafı (`mlops-apps`): küme listesi, token'lar, CA, `apply.sh` |
 | [copilot/](copilot/) | Copilot CLI ve VS Code için hazır MCP ayarları |
+| [.github/copilot-instructions.md](.github/copilot-instructions.md) | Bu repoda çalışan Copilot için kurallar (kurulumu Copilot'la yaparken) |
 | [test/](test/) | kind kümeleri + LiteLLM ile sahte veride uçtan uca testler |
 | [docs/varsayilan-kurulumla-farklar.md](docs/varsayilan-kurulumla-farklar.md) | Sunucunun varsayılan hâli ile bizim kurulum arasındaki farklar ve nedenleri |
 | [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md) | Bağımsız güvenlik testi raporu |
@@ -52,6 +53,9 @@ Her kümede aynı kurulum vardır; her kümenin kendi reader token'ı olur. Kull
 - [Erişilebilen kaynaklar](#erişilebilen-kaynaklar)
   - [Yeni veya özel (custom) bir kaynak eklemek](#yeni-veya-özel-custom-bir-kaynak-eklemek)
 - [Metrikler (Thanos)](#metrikler-thanos)
+  - [Sınırlar günlük kullanımda engel olur mu?](#sınırlar-günlük-kullanımda-engel-olur-mu)
+  - [Ön kontrol](#ön-kontrol-metrikleri-açmadan-önce-her-kümede)
+- [Adım adım kurulum](#adım-adım-kurulum)
 - [Kurulum (her küme için)](#kurulum-her-küme-için)
   - [İmaj ve iç registry (Nexus)](#i̇maj-ve-iç-registry-nexus)
 - [Token](#token)
@@ -312,7 +316,43 @@ Thanos'u korumak için kurulumda ayarlanabilen parametreler:
 >
 > `get_label_names`, `get_label_values` ve `list_metrics` araçlarında guardrail çalışmıyor. En ağırı olan `get_series` bu yüzden varsayılan olarak gizli. Geriye kalan güvence Thanos'un kendi sınırları. Thanos'un varsayılan sınırları şunlar: sorgu zaman aşımı 2 dakika (`--query.timeout`), aynı anda en fazla 20 sorgu (`--query.max-concurrent`). Prod Thanos'u açmadan önce bu değerlerin kümede değiştirilmediğini kontrol edin: `oc -n openshift-monitoring get deploy thanos-querier -o yaml | grep -E 'query.timeout|max-concurrent'`.
 
-**Bilmeniz gerekenler:**
+### Sınırlar günlük kullanımda engel olur mu?
+
+Sunucunun kaynak koduna göre sınırların gerçek davranışı ve yaklaşık 10 kişilik bir ekip için etkisi:
+
+| Sınır | Nasıl çalışır | Etkisi |
+|---|---|---|
+| Kardinalite (`METRICS_MAX_METRIC_CARDINALITY`, 20000) | Sorgudaki label filtresine bakmaz, metriğin **kümedeki toplam** seri sayısına bakar. Thanos yalnız en büyük 10 metriği raporladığı için yalnız onlar takılabilir. | GPU (DCGM), vLLM ve kendi model metrikleri genelde ilk 10'da olmaz, takılmaz. Büyük kümelerde `container_memory_*`, `container_cpu_*` veya `apiserver_*_bucket` 20 bini geçebilir. O zaman `container_memory_working_set_bytes{namespace="team-x"}` bile reddedilir. |
+| Label regex (`METRICS_MAX_LABEL_CARDINALITY`, 500) | Yalnız her değeri kapsayan regex'e (`=~".*"`, `=~".+"`) bakar. | `pod=~"credit-score.*"` gibi normal filtreler etkilenmez. |
+| Label zorunluluğu | Label'sız sorgu (`DCGM_FI_DEV_GPU_UTIL`) reddedilir. | Model hatayı görür, `{namespace="…"}` ekleyip tekrar dener. Testte kendi kendine yaptı. |
+| Eşzamanlılık | Thanos aynı anda varsayılan 20 sorgu çalıştırır. Her MCP sorgusu sırayla yaklaşık 3 Thanos isteği yapar. | 10 kişi için yeterli. |
+
+Anlık pod CPU/bellek kullanımı için Thanos gerekmez. `pods_top` bunu Kubernetes metrics API'sinden alır ve bu sınırlara takılmaz. Thanos geçmiş için gerekir: "son 1 saatte GPU kullanımı", "dün gece gecikme" gibi.
+
+**Uygulama metrikleri:** vLLM, KServe ve kendi exporter'larınızın metrikleri yalnız kümede user workload monitoring açıksa Thanos'ta bulunur:
+
+```bash
+oc -n openshift-monitoring get cm cluster-monitoring-config -o yaml | grep enableUserWorkload   # true olmalı
+```
+
+### Ön kontrol (metrikleri açmadan önce, her kümede)
+
+```bash
+# 1) Thanos Querier var mı?
+oc -n openshift-monitoring get svc thanos-querier                       # 9091 portu görünmeli
+
+# 2) En büyük 10 metrik ve seri sayıları
+oc -n openshift-monitoring exec prometheus-k8s-0 -c prometheus -- \
+  curl -s localhost:9090/api/v1/status/tsdb | jq '.data.seriesCountByMetricName'
+
+# 3) Thanos sınırları değiştirilmiş mi?
+oc -n openshift-monitoring get deploy thanos-querier -o yaml | grep -E 'query.timeout|max-concurrent'
+```
+
+- **2. adımdaki listede sorgulanmak istenen bir metrik 20 bini geçiyorsa** (örneğin `container_memory_working_set_bytes`), o kümenin parametre dosyasında `METRICS_MAX_METRIC_CARDINALITY` değerini bu sayının biraz üstüne çekin (örneğin `100000`).
+- **Kurulumdan sonraki ilk sorgu `status/tsdb` hatası verirse**, o kümede `METRICS_GUARDRAILS=!tsdb` yapın. Bu ayar iki kardinalite sınırını kapatır; label zorunluluğu ve `__name__` engeli çalışmaya devam eder.
+
+### Bilmeniz gerekenler
 
 - **Kapsam:** `cluster-monitoring-view` kümedeki **tüm** namespace'lerin metriklerini okutur. Metriklerde Secret değeri bulunmaz. Ama şunlar görünür:
   - pod, namespace ve model adları, trafik ve kaynak kullanımı,
@@ -325,6 +365,65 @@ Thanos'u korumak için kurulumda ayarlanabilen parametreler:
 - **`create` fiili:** Rolde `prometheuses/api` üzerinde `create` fiili görünür. Bu yalnız Thanos'un HTTP POST ile gelen sorguyu yetkilendirme biçimidir, kümede hiçbir şey oluşturmaz.
 - **Alertmanager:** `get_alerts` ve `get_silences` için `ALERTMANAGER_URL` ayarlanmalı ve bu iki araç `DISABLED_TOOLS` listesinden çıkarılmalı. Ayrıca Alertmanager okuma yetkisi gerekir. Bu yol test ortamında denenmedi.
 - **Merkezi Thanos:** Küme dışındaki merkezi bir Thanos (`PROMETHEUS_URL` ile verilen) reader token'ını tanımıyorsa çalışmaz. Sunucu yalnız iki şekilde kimlik gösterebiliyor: çağıranın token'ı veya kendi ServiceAccount'u. Her kümenin kendi `thanos-querier`'ını kullanmak en sorunsuz yol.
+
+## Adım adım kurulum
+
+Bu bölüm baştan sona sırayla uygulanacak şekilde yazıldı; GitHub Copilot gibi bir ajana da "bu bölümü uygula" diye verilebilir. Ayrıntılar bağlantılı bölümlerde. Repodaki [.github/copilot-instructions.md](.github/copilot-instructions.md) dosyası Copilot'a uyması gereken kuralları verir.
+
+**A. Her MCP kümesi için** (örnek `ocp-prod`; kümeye cluster-admin ile login):
+
+```bash
+# 1. Parametre dosyası
+cp deploy/params/example.env deploy/params/ocp-prod.env
+#    Doldurun: CLUSTER_NAME, IMAGE (Nexus yolu + digest), ALLOWED_SOURCE_CIDRS.
+#    Metrikler açılacaksa: TOOLSETS='"core", "observability/metrics"'  (önce "Ön kontrol" bölümü)
+
+# 2. Kontrol: oluşacak ayarı görün (read_only = true, require_oauth = true olmalı)
+oc process -f deploy/mlops-mcp.template.yaml --param-file=deploy/params/ocp-prod.env --ignore-unknown-parameters \
+  -o jsonpath='{.items[?(@.kind=="ConfigMap")].data.config\.toml}'
+
+# 3. Kurulum
+oc new-project mlops-mcp
+oc process -f deploy/mlops-mcp.template.yaml       --param-file=deploy/params/ocp-prod.env --ignore-unknown-parameters | oc apply -f -
+oc process -f deploy/mlops-mcp-route.template.yaml --param-file=deploy/params/ocp-prod.env --ignore-unknown-parameters | oc apply -f -
+oc apply -f deploy/extra/read-metrics.yaml          # yalnız metrikler açıksa
+oc -n mlops-mcp rollout status deploy/mlops-mcp
+
+# 4. Token (LiteLLM için) ve Route adresi
+oc -n mlops-mcp create token mlops-mcp-reader --duration=2160h      # → deploy/litellm/tokens.env: MCP_TOKEN_OCP_PROD=...
+oc -n mlops-mcp get route mlops-mcp -o jsonpath='{.spec.host}'      # → deploy/litellm/mcp_servers.yaml: url
+```
+
+5. [Doğrulama](#doğrulama) komutlarını çalıştırın: `healthz` 200 döner, token'sız istek 401 alır, Secret okunamaz, `can-i` sonuçları beklendiği gibi.
+
+**B. LiteLLM kümesinde, bir kez** (bütün kümeler bittikten sonra):
+
+1. `deploy/litellm/mcp_servers.yaml`: Her küme için bir blok olsun, `url` alanına o kümenin Route adresini yazın, kullanılmayan blokları silin.
+2. `deploy/litellm/tokens.env`: `tokens.env.example` dosyasından kopyalayın ve her kümenin token'ını yazın.
+3. Çalıştırın:
+
+   ```bash
+   oc login <LiteLLM kümesi>
+   ./deploy/litellm/apply.sh
+   ```
+
+4. LiteLLM `config.yaml` dosyasına `include` satırını ve `require_key_mcp_access_defined: true` ayarını ekleyin, sonra `apply.sh` komutunu bir kez daha çalıştırın. → [LiteLLM config](#3-litellm-configyaml-bir-kerelik)
+5. Kullanıcı anahtarlarını oluşturun (`object_permission`). → [Kim hangi kümeyi görecek](#5-kim-hangi-kümeyi-görecek)
+6. Deneme:
+
+   ```bash
+   curl -s "$LITELLM/mcp-rest/tools/list" -H "Authorization: Bearer $KEY"
+   ```
+
+   Her kümenin araçları önekli görünmeli: `ocp_prod-pods_log` …
+
+**C. Kullanıcı makinesinde (Copilot):** [GitHub Copilot'a ekleme](#github-copilota-ekleme). `~/.copilot/mcp-config.json` dosyasını yazın, `export LITELLM_KEY=sk-...` çalıştırın, `copilot` içinde `/mcp list` ile bağlantıyı kontrol edin.
+
+**Asla yapılmayacaklar:**
+- `read_only`, `require_oauth` veya `denied_resources` ayarlarını değiştirmeyin.
+- `test/kind/` altındaki dosyaları gerçek kümeye uygulamayın.
+- Token'ları ve `tokens.env` dosyasını git'e eklemeyin.
+- `METRICS_GUARDRAILS=none` kullanmayın.
 
 ## Kurulum (her küme için)
 
