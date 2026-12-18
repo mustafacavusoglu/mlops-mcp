@@ -22,7 +22,7 @@ Bu belge, sunucunun varsayılan (upstream) hâliyle bizim kurulumumuz arasındak
 | 12 | Denetim izi | Araç çağrıları loglanmaz | Her araç çağrısı loglanır |
 | 13 | Kurulum | Helm chart, tek küme | Parametrik Template, küme başına bir dosya |
 | 14 | LiteLLM / Copilot | Yok | Hazır entegrasyon |
-| 15 | Test | — | 260 otomatik kontrol + bağımsız güvenlik testi |
+| 15 | Test | — | 261 otomatik kontrol + bağımsız güvenlik testi |
 
 ## Güvenlik
 
@@ -147,7 +147,7 @@ Bu belge, sunucunun varsayılan (upstream) hâliyle bizim kurulumumuz arasındak
 
 - **Varsayılan:** Kurulum için hazır bir test yok.
 - **Bizde:**
-  - `test/`: 3 kind kümesi, sahte MLOps iş yükleri ve iki LiteLLM (Docker'da ve küme içinde). **260 otomatik kontrol.**
+  - `test/`: 3 kind kümesi, sahte MLOps iş yükleri ve iki LiteLLM (Docker'da ve küme içinde). **261 otomatik kontrol.**
   - Yazma denemeleri, Secret/ConfigMap sızıntısı, RBAC, NetworkPolicy, LiteLLM izinleri ve Copilot'un kullandığı `/mcp` ucu kontrol ediliyor.
   - Gerçek bir modelle ve Copilot CLI ile uçtan uca deneme yapıldı.
   - Fable ile bağımsız saldırı testi yapıldı. Rapor ve düzeltmeler: [guvenlik-incelemesi.md](guvenlik-incelemesi.md).

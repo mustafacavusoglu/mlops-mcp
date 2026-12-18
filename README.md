@@ -114,7 +114,7 @@ Birbirinden bağımsız katmanlar var. Biri hatalı olsa bile diğerleri yazmay�
 
 Sunucunun varsayılan hâlinde bu katmanların çoğu kapalı: yazma açık, kimlik doğrulama yok, Secret'lar okunabilir. Madde madde karşılaştırma: [docs/varsayilan-kurulumla-farklar.md](docs/varsayilan-kurulumla-farklar.md).
 
-Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (260 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
+Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (261 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
 
 ## Neler yapılabilir
 
@@ -158,7 +158,9 @@ Salt-okunur modda kalan araçlar (`core` toolset'i):
 | Araç | Ne yapar |
 |---|---|
 | `execute_instant_query`, `execute_range_query` | PromQL sorgusu (anlık / zaman aralığı; aralık sonucu özet istatistik olarak döner) |
-| `list_metrics`, `get_label_names`, `get_label_values`, `get_series` | Hangi metrikler, label'lar ve seriler var |
+| `list_metrics`, `get_label_names`, `get_label_values` | Hangi metrikler ve label'lar var |
+
+`get_series` varsayılan olarak gizli: guardrail'ler bu aracı kapsamıyor ve tek çağrıyla bütün Thanos'u tarayabiliyor.
 
 Kapalı olanlar:
 
@@ -291,7 +293,16 @@ Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, 
   - açık `__name__` eşleyicisi (`{__name__=~".+"}`),
   - label seçicisi olmayan metrik sorgusu,
   - çok yüksek kardinaliteli metrik,
-  - çok değerli bir label üzerinde geniş regex. Eşik `max_label_cardinality` = 500; az değerli label'da `{model=~".*"}` geçer.
+  - çok değerli bir label üzerinde geniş regex. Eşik `METRICS_MAX_LABEL_CARDINALITY` (500); az değerli label'da `{model=~".*"}` geçer.
+
+Thanos'u korumak için kurulumda ayarlanabilen parametreler:
+
+| Parametre | Varsayılan | Etkisi |
+|---|---|---|
+| `METRICS_GUARDRAILS` | `all` | Sorgu kontrollerinin hepsi açık. Thanos `/api/v1/status/tsdb` ucunu desteklemiyorsa `!tsdb` yapın. Asla `none` yapmayın. |
+| `METRICS_MAX_METRIC_CARDINALITY` | `20000` | Bundan fazla seriye sahip bir metrik sorgulanamaz. Düşürdükçe ağır metrikler kapanır. |
+| `METRICS_MAX_LABEL_CARDINALITY` | `500` | Bundan fazla değeri olan bir label'da geniş regex (`=~".*"`) kullanılamaz. |
+| `DISABLED_TOOLS` | `… "get_series"` | Guardrail'in kapsamadığı `get_series` gizli. Gerekirse `get_label_names` ve `get_label_values` da eklenebilir. |
 
 > [!WARNING]
 > **Guardrail tam bir DoS koruması değil.** Fable testinde şu sorgular guardrail'den geçti ve Thanos'ta tüm veriyi taradı:
@@ -299,10 +310,7 @@ Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, 
 > - `count by (__name__)({job=~".+"})`
 > - uzun aralıklı alt sorgular (`[30d:1s]`)
 >
-> `get_series`, `get_label_names`, `get_label_values` ve `list_metrics` araçlarında guardrail hiç çalışmıyor. Paylaşılan prod Thanos'u açmadan önce:
-> - Metrik kullanacak LiteLLM anahtarlarına `rpm_limit` verin.
-> - Router hız sınırını (`ROUTE_RATE_HTTP`) düşük tutun.
-> - Thanos Querier tarafında sorgu zaman aşımı ve eşzamanlılık sınırlarının ayarlı olduğunu kontrol edin.
+> `get_label_names`, `get_label_values` ve `list_metrics` araçlarında guardrail çalışmıyor. En ağırı olan `get_series` bu yüzden varsayılan olarak gizli. Geriye kalan güvence Thanos'un kendi sınırları. Thanos'un varsayılan sınırları şunlar: sorgu zaman aşımı 2 dakika (`--query.timeout`), aynı anda en fazla 20 sorgu (`--query.max-concurrent`). Prod Thanos'u açmadan önce bu değerlerin kümede değiştirilmediğini kontrol edin: `oc -n openshift-monitoring get deploy thanos-querier -o yaml | grep -E 'query.timeout|max-concurrent'`.
 
 **Bilmeniz gerekenler:**
 
@@ -312,7 +320,7 @@ Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, 
 
   Uygulamalar metrik label'larına kişisel veri koyuyorsa (müşteri no, e-posta vb.) bu veri de modele gider (KVKK). Sunucu namespace bazında daraltma yapamaz.
 - **Güvenilmeyen veri:** Metrik label'larını, logları ve event'leri kümedeki iş yükleri yazar. Fable, kötü niyetli bir exporter'ın label'larına koyduğu "talimatların" modele olduğu gibi ulaştığını gösterdi (prompt injection). Bu yüzden `server_instructions` modele bu verilerin güvenilmez olduğunu söylüyor. Asıl güvence, hiçbir yazma aracı olmaması: model kandırılsa bile değiştirebileceği bir şey yok.
-- **İlk kurulumda kontrol:** Guardrail her sorguda Thanos'un `/api/v1/status/tsdb` ucunu çağırır. Eski Thanos Querier sürümlerinde (< 0.40) bu uç yoksa her sorgu hata verir. Böyle olursa guardrail'i tamamen kapatmayın (`"none"` kullanmayın); yalnız o kontrolü kapatın: `guardrails = "!tsdb"`.
+- **İlk kurulumda kontrol:** Guardrail her sorguda Thanos'un `/api/v1/status/tsdb` ucunu çağırır. Eski Thanos Querier sürümlerinde (< 0.40) bu uç yoksa her sorgu hata verir. Böyle olursa guardrail'i tamamen kapatmayın (`none` kullanmayın); yalnız o kontrolü kapatın: `METRICS_GUARDRAILS=!tsdb`.
 - **`PROMETHEUS_URL` yalnız küme içi servis olmalı.** Sunucunun Prometheus istemcisi yönlendirmeleri (redirect) izler ve token'ı yeni adrese de gönderir. Bu adres dış veya güvenilmeyen bir adres olursa token oraya gidebilir (Fable LOW L1).
 - **`create` fiili:** Rolde `prometheuses/api` üzerinde `create` fiili görünür. Bu yalnız Thanos'un HTTP POST ile gelen sorguyu yetkilendirme biçimidir, kümede hiçbir şey oluşturmaz.
 - **Alertmanager:** `get_alerts` ve `get_silences` için `ALERTMANAGER_URL` ayarlanmalı ve bu iki araç `DISABLED_TOOLS` listesinden çıkarılmalı. Ayrıca Alertmanager okuma yetkisi gerekir. Bu yol test ortamında denenmedi.
@@ -730,7 +738,10 @@ Araç sayısı sınırı: VS Code istek başına en çok 128 aracı kabul eder. 
 | `TOOLSETS` | `"core"` | Açık toolset'ler. Metrikler için `"core", "observability/metrics"` (bkz. [Metrikler](#metrikler-thanos)). |
 | `PROMETHEUS_URL` | `https://thanos-querier.openshift-monitoring.svc:9091` | Metrik sorgularının gideceği Thanos/Prometheus adresi. |
 | `ALERTMANAGER_URL` | boş | `get_alerts`/`get_silences` için. Boşsa bu iki araç kullanılmaz. |
-| `DISABLED_TOOLS` | `"nodes_log", "nodes_stats_summary", "get_alerts", "get_silences"` | Ek gizlenecek araçlar. Örnek: logları kapatmak için `"pods_log"` ekleyin. |
+| `METRICS_GUARDRAILS` | `all` | PromQL kontrolleri. Yalnız Thanos `status/tsdb` ucunu desteklemiyorsa `!tsdb` yapın. |
+| `METRICS_MAX_METRIC_CARDINALITY` | `20000` | Bundan fazla seriye sahip metrik sorgulanamaz. |
+| `METRICS_MAX_LABEL_CARDINALITY` | `500` | Bundan fazla değeri olan label'da geniş regex kullanılamaz. |
+| `DISABLED_TOOLS` | `"nodes_log", "nodes_stats_summary", "get_alerts", "get_silences", "get_series"` | Ek gizlenecek araçlar. Örnek: logları kapatmak için `"pods_log"` ekleyin. |
 | `EXTRA_DENIED_RESOURCES` | ConfigMap, Route, BuildConfig | Secret'a (her zaman engelli) ek olarak sunucuda engellenen türler. Rol bunları zaten vermez; bu ikinci bir kilit. Boş bırakmak bu kilidi kaldırır. |
 | `LOG_LEVEL` | `5` | 5: her araç çağrısı loglanır (denetim izi). **7 ve üstünü kullanmayın**, header'lar (token) loglanır. |
 | `REPLICAS` | `1` | Sunucu stateless; 2+ sorunsuz çalışır. |
@@ -771,7 +782,7 @@ ConfigMap `mlops-mcp-config` içindedir. Değiştirdikten sonra `oc -n mlops-mcp
 | `toolsets` | `TOOLSETS` (varsayılan `["core"]`) | Yalnız pod/kaynak/event/node araçları; isteğe bağlı `observability/metrics`. |
 | `read_only` | `true` | Yalnız `readOnlyHint=true` araçlar kaydedilir. |
 | `disabled_tools` | `nodes_log`, `nodes_stats_summary`, `get_alerts`, `get_silences` | `nodes/proxy` gerektiren araçlar ve Alertmanager adresi olmadan çalışmayan araçlar. |
-| `[toolset_configs."observability/metrics"]` | `auth_mode = "header"`, `prometheus_url`, `alertmanager_url`, `guardrails = "all"` | Yalnız metrik toolset'i açıkken kullanılır. Thanos'a çağıranın token'ıyla gidilir, pahalı sorgular reddedilir. |
+| `[toolset_configs."observability/metrics"]` | `auth_mode = "header"`, `prometheus_url`, `alertmanager_url`, `guardrails`, `max_metric_cardinality`, `max_label_cardinality` | Yalnız metrik toolset'i açıkken kullanılır. Thanos'a çağıranın token'ıyla gidilir, pahalı sorgular reddedilir. |
 | `denied_resources` | Secret + `EXTRA_DENIED_RESOURCES` (ConfigMap, Route, BuildConfig) | Sunucu seviyesinde engel; token ne olursa olsun geçerli. |
 | `require_oauth` | `true` | `Authorization: Bearer` yoksa 401. |
 | `skip_jwt_verification` | `true` | Token'ı sunucu yerelde doğrulamaz, Kubernetes API doğrular (TokenReview'e eşdeğer). OpenShift'in opak `sha256~` token'ları da çalışır. Açılışta bununla ilgili bir WARN logu beklenir. |
@@ -819,7 +830,7 @@ oc auth can-i list pods --as $SA -A                         # yes
 ./test/kind/up.sh       # kümeler + template + sahte veri + port-forward (localhost:18441-18443)
 ./test/litellm/up.sh    # LiteLLM v1.113.5 + Postgres, 3 MCP sunucusu kayıtlı (127.0.0.1:14000)
 ./test/kind/litellm-incluster.sh   # isteğe bağlı: mlops-apps içinde LiteLLM + deploy/litellm/apply.sh
-python3 test/e2e.py     # 260 kontrol (+1: --llm)
+python3 test/e2e.py     # 261 kontrol (+1: --llm)
 ```
 
 `e2e.py` neleri kontrol eder:

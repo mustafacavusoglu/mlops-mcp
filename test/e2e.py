@@ -19,8 +19,8 @@ CLUSTERS = {"ocp-prod": 18441, "ocp-uat": 18442, "ocp-dev": 18443}
 LITELLM = "http://127.0.0.1:14000"
 MASTER = "sk-test-master-only-for-local"
 METRIC_TOOLS = {  # observability/metrics in read-only mode; only ocp-prod enables it in the test bed
-    "list_metrics", "execute_instant_query", "execute_range_query", "get_label_names", "get_label_values", "get_series",
-}
+    "list_metrics", "execute_instant_query", "execute_range_query", "get_label_names", "get_label_values",
+}  # get_series is hidden by default (DISABLED_TOOLS): the PromQL guardrails do not cover it
 METRICS_CLUSTER = "ocp-prod"
 READ_TOOLS = {
     "api_resources_list", "events_list", "namespaces_list", "projects_list", "nodes_top", "pods_list",
@@ -187,6 +187,8 @@ def metrics_checks(c, port, reader, admin):
     for bad in ('{__name__=~".+"}', "gpu_utilization_percent"):
         err, text = call(port, reader, "execute_instant_query", {"query": bad})
         check(f"guardrail refuses {bad}", err and '"value"' not in text, text)
+    err, text = call(port, admin, "get_series", {"matches": ['{__name__=~".+"}'], "start": "NOW-3650d", "end": "NOW"})
+    check("get_series (not covered by guardrails) is hidden", err and "unknown tool" in text, text)
     err, text = call(port, admin, "get_alerts", {})
     check("get_alerts disabled without ALERTMANAGER_URL", err and "unknown tool" in text, text)
 
