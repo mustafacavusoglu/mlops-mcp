@@ -1,0 +1,119 @@
+# Test only (kind ocp-prod): a stand-in for OpenShift's Thanos Querier.
+# Prometheus listens on localhost only; kube-rbac-proxy in front of it does what OpenShift does:
+# every request needs a bearer token, and the token must be allowed to get/create
+# monitoring.coreos.com prometheuses/api "k8s" in openshift-monitoring (cluster-monitoring-view).
+# Dummy MLOps metrics come from model-metrics-exporter (made-up names and values).
+apiVersion: v1
+kind: Namespace
+metadata: {name: openshift-monitoring}
+---
+# Same rule as OpenShift's cluster-monitoring-view (the part Thanos Querier checks).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: cluster-monitoring-view}
+rules:
+  - apiGroups: [monitoring.coreos.com]
+    resources: [prometheuses/api]
+    resourceNames: [k8s]
+    verbs: [get, create, update]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: thanos-querier, namespace: openshift-monitoring}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: test-thanos-querier-auth-delegator}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:auth-delegator}
+subjects: [{kind: ServiceAccount, name: thanos-querier, namespace: openshift-monitoring}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: thanos-querier-config, namespace: openshift-monitoring}
+data:
+  prometheus.yml: |
+    global: {scrape_interval: 5s}
+    scrape_configs:
+      - job_name: model-metrics
+        fallback_scrape_protocol: PrometheusText0.0.4   # busybox httpd sends no text/plain content type
+        static_configs: [{targets: ["model-metrics-exporter.team-risk-models.svc:8080"]}]
+  kube-rbac-proxy.yaml: |
+    authorization:
+      resourceAttributes:
+        namespace: openshift-monitoring
+        apiGroup: monitoring.coreos.com
+        resource: prometheuses
+        subresource: api
+        name: k8s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: thanos-querier, namespace: openshift-monitoring}
+spec:
+  selector: {matchLabels: {app: thanos-querier}}
+  template:
+    metadata: {labels: {app: thanos-querier}}
+    spec:
+      serviceAccountName: thanos-querier
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.17.0
+          args: ["--config.file=/etc/prom/prometheus.yml", "--web.listen-address=127.0.0.1:9090", "--storage.tsdb.path=/prometheus"]
+          volumeMounts: [{name: config, mountPath: /etc/prom}, {name: data, mountPath: /prometheus}]
+        - name: kube-rbac-proxy
+          image: quay.io/brancz/kube-rbac-proxy:v0.19.1
+          args: ["--secure-listen-address=0.0.0.0:9091", "--upstream=http://127.0.0.1:9090/", "--config-file=/etc/prom/kube-rbac-proxy.yaml",
+                 "--tls-cert-file=/etc/tls/tls.crt", "--tls-private-key-file=/etc/tls/tls.key", "--logtostderr=true"]
+          ports: [{name: web, containerPort: 9091}]
+          volumeMounts: [{name: config, mountPath: /etc/prom}, {name: tls, mountPath: /etc/tls}]
+      volumes:
+        - {name: config, configMap: {name: thanos-querier-config}}
+        - {name: tls, secret: {secretName: thanos-querier-tls}}
+        - {name: data, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: thanos-querier, namespace: openshift-monitoring}
+spec:
+  selector: {app: thanos-querier}
+  ports: [{name: web, port: 9091, targetPort: web}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: model-metrics-exporter, namespace: team-risk-models}
+spec:
+  selector: {matchLabels: {app: model-metrics-exporter}}
+  template:
+    metadata: {labels: {app: model-metrics-exporter}}
+    spec:
+      containers:
+        - name: exporter
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              mkdir -p /www; httpd -p 8080 -h /www; i=0
+              while true; do
+                i=$((i+7))
+                cat > /www/metrics.tmp <<M
+              # TYPE model_inference_requests_total counter
+              model_inference_requests_total{model="credit-score-v3",namespace="team-risk-models"} $((i*10))
+              model_inference_requests_total{model="fraud-detector-v1",namespace="team-fraud-models"} 0
+              # TYPE model_inference_latency_seconds gauge
+              model_inference_latency_seconds{model="credit-score-v3",quantile="0.95"} 0.0$((i % 40 + 12))
+              # TYPE gpu_utilization_percent gauge
+              gpu_utilization_percent{gpu="0",model="credit-score-v3",profile="1g.20gb"} $((i % 30 + 55))
+              M
+                mv /www/metrics.tmp /www/metrics; sleep 5
+              done
+---
+apiVersion: v1
+kind: Service
+metadata: {name: model-metrics-exporter, namespace: team-risk-models}
+spec:
+  selector: {app: model-metrics-exporter}
+  ports: [{port: 8080}]

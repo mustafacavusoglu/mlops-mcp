@@ -38,9 +38,18 @@ parameters:
   - name: LITELLM_NAMESPACE
     description: Namespace of LiteLLM when it runs in THIS cluster (NetworkPolicy lets it in). Leave the default if LiteLLM is in another cluster.
     value: mlops-apps
+  - name: TOOLSETS
+    description: Toolsets, TOML string list without brackets. Add "observability/metrics" for PromQL on the cluster's Thanos (also apply deploy/extra/read-metrics.yaml).
+    value: '"core"'
+  - name: PROMETHEUS_URL
+    description: Prometheus/Thanos query endpoint for "observability/metrics". The default is OpenShift's own Thanos Querier (cluster monitoring + user workload monitoring).
+    value: https://thanos-querier.openshift-monitoring.svc:9091
+  - name: ALERTMANAGER_URL
+    description: Alertmanager endpoint for get_alerts/get_silences. Empty = not used (firing alerts are still visible through PromQL, ALERTS{alertstate="firing"}).
+    value: ""
   - name: DISABLED_TOOLS
-    description: Extra tools to hide, TOML string list without brackets. nodes_log/nodes_stats_summary need nodes/proxy, which is never granted.
-    value: '"nodes_log", "nodes_stats_summary"'
+    description: Extra tools to hide, TOML string list without brackets. nodes_log/nodes_stats_summary need nodes/proxy, which is never granted. get_alerts/get_silences need ALERTMANAGER_URL.
+    value: '"nodes_log", "nodes_stats_summary", "get_alerts", "get_silences"'
   - name: EXTRA_DENIED_RESOURCES
     description: GVKs to block besides Secrets (always blocked), TOML inline tables without brackets. Defaults are kinds that often hold credentials or TLS keys. The reader role does not grant them either.
     value: '{ group = "", version = "v1", kind = "ConfigMap" }, { group = "route.openshift.io", version = "v1", kind = "Route" }, { group = "build.openshift.io", version = "v1", kind = "BuildConfig" }'
@@ -172,7 +181,7 @@ objects:
 
         stateless = true
         cluster_provider_strategy = "in-cluster"
-        toolsets = ["core"]
+        toolsets = [ ${TOOLSETS} ]
         read_only = true
         disabled_tools = [ ${DISABLED_TOOLS} ]
         denied_resources = [ { group = "", version = "v1", kind = "Secret" }, ${EXTRA_DENIED_RESOURCES} ]
@@ -189,6 +198,17 @@ objects:
         # No [http] rate_limit_*: it is keyed by MCP session and stateless mode gives every request a new
         # session, so it never triggers. Rate limits live on the Route and on LiteLLM keys instead.
         # max_in_flight (default 64) still bounds concurrent requests per pod.
+
+        # Used only when TOOLSETS contains "observability/metrics". read_only drops its silence
+        # create/update/delete tools. Queries go out with the caller's token (auth_mode = "header"),
+        # so Thanos authorizes the reader identity (deploy/extra/read-metrics.yaml). TLS is verified
+        # with the service CA that OpenShift mounts into the pod. guardrails = "all" refuses
+        # expensive or blanket queries (high-cardinality metrics, {__name__=~".+"}).
+        [toolset_configs."observability/metrics"]
+        auth_mode = "header"
+        prometheus_url = "${PROMETHEUS_URL}"
+        alertmanager_url = "${ALERTMANAGER_URL}"
+        guardrails = "all"
 
   - apiVersion: v1
     kind: Service

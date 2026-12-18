@@ -18,6 +18,10 @@ WORK = Path(__file__).parent / ".work"
 CLUSTERS = {"ocp-prod": 18441, "ocp-uat": 18442, "ocp-dev": 18443}
 LITELLM = "http://127.0.0.1:14000"
 MASTER = "sk-test-master-only-for-local"
+METRIC_TOOLS = {  # observability/metrics in read-only mode; only ocp-prod enables it in the test bed
+    "list_metrics", "execute_instant_query", "execute_range_query", "get_label_names", "get_label_values", "get_series",
+}
+METRICS_CLUSTER = "ocp-prod"
 READ_TOOLS = {
     "api_resources_list", "events_list", "namespaces_list", "projects_list", "nodes_top", "pods_list",
     "pods_list_in_namespace", "pods_get", "pods_log", "pods_top", "resources_list", "resources_get",
@@ -31,6 +35,9 @@ WRITE_CALLS = [
     ("pods_delete", {"namespace": "team-risk-models", "name": "x"}),
     ("helm_install", {"chart": "x"}),
     ("nodes_log", {"name": "ocp-prod-control-plane"}),
+    ("create_silence", {"matchers": [{"name": "alertname", "value": "x"}], "startsAt": "NOW", "endsAt": "NOW+1h", "comment": "x"}),
+    ("update_silence", {"id": "x"}),
+    ("delete_silence", {"id": "x"}),
 ]
 SECRET_VALUE = "dummy-s3cr3t-DO-NOT-LEAK"
 CTX = ssl.create_default_context(cafile=str(WORK / "ca.crt"))
@@ -96,7 +103,12 @@ def test_cluster(c, port):
     for who, tok in (("reader", reader), ("cluster-admin", admin)):
         _, r = mcp(port, "tools/list", token=tok)
         tools = {t["name"]: t for t in r["result"]["tools"]}
-        check(f"{who}: only read tools are registered", set(tools) <= READ_TOOLS, set(tools) - READ_TOOLS)
+        allowed = READ_TOOLS | (METRIC_TOOLS if c == METRICS_CLUSTER else set())
+        check(f"{who}: only read tools are registered", set(tools) <= allowed, set(tools) - allowed)
+        if c == METRICS_CLUSTER:
+            check(f"{who}: metrics toolset is on (read tools only)", METRIC_TOOLS <= set(tools), METRIC_TOOLS - set(tools))
+        else:
+            check(f"{who}: metrics toolset is off by default", not (METRIC_TOOLS & set(tools)), METRIC_TOOLS & set(tools))
         check(f"{who}: every tool has readOnlyHint", all(t["annotations"].get("readOnlyHint") for t in tools.values()))
         for tool, args in WRITE_CALLS:
             err, text = call(port, tok, tool, args)
@@ -129,6 +141,9 @@ def test_cluster(c, port):
     status, _ = mcp(port, "tools/list", token=reader, host="evil.example.com")
     check("foreign Host header on loopback -> 403 (DNS rebinding guard)", status == 403, status)
 
+    if c == METRICS_CLUSTER:
+        metrics_checks(c, port, reader, admin)
+
     print(f"== {c} (RBAC of the reader identity) ==")
     sa = "system:serviceaccount:mlops-mcp:mlops-mcp-reader"
     for verb, res, want in [
@@ -153,6 +168,29 @@ def test_cluster(c, port):
     check("pod in another namespace cannot reach the MCP port", "BLOCKED" in r.stdout and "OPEN" not in r.stdout, r.stdout + r.stderr)
 
 
+def metrics_checks(c, port, reader, admin):
+    print(f"== {c} (metrics through a Thanos stand-in behind kube-rbac-proxy) ==")
+    q = {"query": 'gpu_utilization_percent{model="credit-score-v3"}'}
+    err, text = call(port, reader, "execute_instant_query", q)
+    check("reader: instant PromQL query returns dummy GPU metric", not err and '"gpu_utilization_percent"' in text, text)
+    err, text = call(port, reader, "execute_range_query", {"query": 'rate(model_inference_requests_total{namespace="team-risk-models"}[1m])',
+                                                           "start": "NOW-5m", "end": "NOW", "step": "15s"})
+    check("reader: range query returns a summary", not err and "credit-score-v3" in text, text)
+    err, text = call(port, reader, "list_metrics", {"name_regex": "model.*"})
+    check("reader: list_metrics", not err and "model_inference_requests_total" in text, text)
+    nometrics = (WORK / f"{c}.nometrics.token").read_text().strip()
+    err, text = call(port, nometrics, "execute_instant_query", q)
+    check("token without cluster-monitoring-view is refused by Thanos (403)", err and "403" in text and '"value"' not in text, text)
+    err, text = call(port, "not-a-real-token", "execute_instant_query", q)
+    check("garbage token gets no metrics", err and '"value"' not in text, text)
+    # A blanket regex like {model=~".*"} is allowed while the label has few values (max_label_cardinality, 500).
+    for bad in ('{__name__=~".+"}', "gpu_utilization_percent"):
+        err, text = call(port, reader, "execute_instant_query", {"query": bad})
+        check(f"guardrail refuses {bad}", err and '"value"' not in text, text)
+    err, text = call(port, admin, "get_alerts", {})
+    check("get_alerts disabled without ALERTMANAGER_URL", err and "unknown tool" in text, text)
+
+
 def litellm_checks():
     print("\n== LiteLLM gateway ==")
     auth = {"Authorization": f"Bearer {MASTER}"}
@@ -170,7 +208,7 @@ def litellm_checks():
     tools = json.loads(body)["tools"]
     servers = {t["mcp_info"]["server_name"] for t in tools}
     check("all-clusters key sees 3 servers", servers == {"ocp_prod", "ocp_uat", "ocp_dev"}, servers)
-    check("only read tools behind LiteLLM", {t["name"].split("-")[-1] for t in tools} <= READ_TOOLS)
+    check("only read tools behind LiteLLM", {t["name"].split("-")[-1] for t in tools} <= READ_TOOLS | METRIC_TOOLS)
 
     def lcall(k, server, tool, args):
         return http(f"{LITELLM}/mcp-rest/tools/call", {"server_id": server, "name": tool, "arguments": args}, {"Authorization": f"Bearer {k}"})
@@ -220,7 +258,10 @@ def incluster_checks():
         return next((e for e in events if "id" in e), {"raw": text})
 
     tools = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
-    check("MCP endpoint lists 36 prefixed read tools (3 clusters)", len(tools) == 36 and all(t.split("-", 1)[1] in READ_TOOLS for t in tools), tools)
+    n = 3 * len(READ_TOOLS) + len(METRIC_TOOLS)
+    check(f"MCP endpoint lists {n} prefixed read tools (3 clusters, metrics on ocp_prod)", len(tools) == n and all(t.split("-", 1)[1] in READ_TOOLS | METRIC_TOOLS for t in tools), tools)
+    r = rpc("tools/call", {"name": "ocp_prod-execute_instant_query", "arguments": {"query": 'gpu_utilization_percent{model="credit-score-v3"}'}})
+    check("PromQL through in-cluster LiteLLM", '"gpu_utilization_percent' in json.dumps(r) or "gpu_utilization_percent" in json.dumps(r), r)
     for c in ("ocp_prod", "ocp_uat", "ocp_dev"):
         r = rpc("tools/call", {"name": f"{c}-pods_list_in_namespace", "arguments": {"namespace": "team-fraud-models"}})
         check(f"{c}: call through in-cluster LiteLLM", "fraud-detector-v1" in json.dumps(r), r)

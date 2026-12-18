@@ -36,7 +36,30 @@ for c in "${CLUSTERS[@]}"; do
   $k create namespace mlops-mcp --dry-run=client -o yaml | $k apply -f - >/dev/null
   $k -n mlops-mcp create secret tls mlops-mcp-tls --cert="$WORK/tls.crt" --key="$WORK/tls.key" \
     --dry-run=client -o yaml | $k apply -f - >/dev/null
-  oc process --local -f deploy/mlops-mcp.template.yaml -p CLUSTER_NAME="$c" -o yaml | $k apply -f - >/dev/null
+  toolsets='"core"'
+  if [ "$c" = ocp-prod ]; then
+    # ocp-prod also gets the metrics toolset, against a Thanos stand-in (test/kind/monitoring.yaml).
+    # Its TLS cert is signed by the kind cluster CA, which the MCP pod trusts like OpenShift's service CA.
+    toolsets='"core", "observability/metrics"'
+    if [ ! -f "$WORK/thanos.crt" ]; then
+      docker exec ocp-prod-control-plane cat /etc/kubernetes/pki/ca.crt > "$WORK/kind-prod-ca.crt"
+      docker exec ocp-prod-control-plane cat /etc/kubernetes/pki/ca.key > "$WORK/kind-prod-ca.key"
+      openssl req -newkey rsa:2048 -nodes -subj "/CN=thanos-querier" -keyout "$WORK/thanos.key" -out "$WORK/thanos.csr" 2>/dev/null
+      sed 's/^subjectAltName=.*/subjectAltName=DNS:thanos-querier.openshift-monitoring.svc/' "$WORK/leaf.ext" > "$WORK/thanos.ext"
+      openssl x509 -req -in "$WORK/thanos.csr" -CA "$WORK/kind-prod-ca.crt" -CAkey "$WORK/kind-prod-ca.key" -CAcreateserial \
+        -days 7 -extfile "$WORK/thanos.ext" -out "$WORK/thanos.crt" 2>/dev/null
+    fi
+    $k create namespace openshift-monitoring --dry-run=client -o yaml | $k apply -f - >/dev/null
+    $k -n openshift-monitoring create secret tls thanos-querier-tls --cert="$WORK/thanos.crt" --key="$WORK/thanos.key" \
+      --dry-run=client -o yaml | $k apply -f - >/dev/null
+    $k apply -f test/kind/monitoring.yaml >/dev/null
+    $k apply -f deploy/extra/read-metrics.yaml >/dev/null
+    # A second reader-like identity without metrics access, to prove Thanos checks the caller's token.
+    $k -n mlops-mcp create serviceaccount test-no-metrics --dry-run=client -o yaml | $k apply -f - >/dev/null
+    $k create clusterrolebinding mlops-mcp-test-no-metrics --clusterrole=mlops-mcp-mlops-mcp-reader \
+      --serviceaccount=mlops-mcp:test-no-metrics --dry-run=client -o yaml | $k apply -f - >/dev/null
+  fi
+  oc process --local -f deploy/mlops-mcp.template.yaml -p CLUSTER_NAME="$c" -p TOOLSETS="$toolsets" -o yaml | $k apply -f - >/dev/null
   $k apply -f deploy/extra/read-custom-resources.example.yaml >/dev/null   # extra read for the custom CRD
   # Test only: LiteLLM (docker, on the "kind" network) stands in for the router and reaches the pod
   # through a NodePort. The extra NetworkPolicy lets node IPs in but still not pod IPs (10.244.0.0/16).
@@ -49,6 +72,7 @@ for c in "${CLUSTERS[@]}"; do
   $k -n mlops-mcp rollout status deploy/mlops-mcp --timeout=180s >/dev/null
   $k -n mlops-mcp create token mlops-mcp-reader --duration=24h > "$WORK/$c.reader.token"
   $k -n mlops-mcp create token test-admin --duration=24h > "$WORK/$c.admin.token"
+  [ "$c" != ocp-prod ] || $k -n mlops-mcp create token test-no-metrics --duration=24h > "$WORK/$c.nometrics.token"
   pkill -f "port-forward.*$port:8443" 2>/dev/null || true
   nohup $k -n mlops-mcp port-forward svc/mlops-mcp "$port:8443" > "$WORK/$c.pf.log" 2>&1 &
   echo "$c -> https://localhost:$port/mcp"

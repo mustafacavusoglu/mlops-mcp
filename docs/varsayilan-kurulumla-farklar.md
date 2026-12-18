@@ -13,7 +13,7 @@ Bu belge, sunucunun varsayılan (upstream) hâliyle bizim kurulumumuz arasındak
 | 3 | Secret ve hassas türler | Okunabilir | Engelli |
 | 4 | Yetki (RBAC) | Tanımsız | Açık listeli okuma rolü |
 | 5 | Tehlikeli alt yetkiler | Tanımsız | Bilerek verilmedi, araçları gizli |
-| 6 | Araç seti | `core` + `config` | Yalnız `core` |
+| 6 | Araç seti | `core` + `config` | `core`, isteğe bağlı salt-okunur metrikler |
 | 7 | TLS | Düz HTTP | Uçtan uca TLS |
 | 8 | Metrics | MCP portunda, kimlik doğrulamasız | Ayrı port, dışarıya kapalı |
 | 9 | Ağ erişimi | Kısıtsız | NetworkPolicy + Route IP allowlist |
@@ -22,7 +22,7 @@ Bu belge, sunucunun varsayılan (upstream) hâliyle bizim kurulumumuz arasındak
 | 12 | Denetim izi | Araç çağrıları loglanmaz | Her araç çağrısı loglanır |
 | 13 | Kurulum | Helm chart, tek küme | Parametrik Template, küme başına bir dosya |
 | 14 | LiteLLM / Copilot | Yok | Hazır entegrasyon |
-| 15 | Test | — | 217 otomatik kontrol + bağımsız güvenlik testi |
+| 15 | Test | — | 250 otomatik kontrol + bağımsız güvenlik testi |
 
 ## Güvenlik
 
@@ -73,7 +73,10 @@ Bu belge, sunucunun varsayılan (upstream) hâliyle bizim kurulumumuz arasındak
 ### 6. Yalnız gerekli araç seti
 
 - **Varsayılan:** `toolsets = ["core", "config"]`. İsteğe bağlı olarak `helm`, `kiali`, `kubevirt`, `tekton` ve gözlemlenebilirlik araçları da açılabilir.
-- **Bizde:** Yalnız `core` (pod, log, event, kaynak, node, namespace).
+- **Bizde:** Varsayılan olarak yalnız `core` (pod, log, event, kaynak, node, namespace). İsteğe bağlı olarak `observability/metrics` (Thanos/PromQL) açılabilir. Açıldığında:
+  - Susturma araçları `read_only` ile düşer.
+  - Thanos'a çağıranın token'ıyla gidilir.
+  - Sorgular `guardrails = "all"` ile sınırlanır.
 - **Neden:** Gereksiz yüzey yok. Bilinen tek upstream güvenlik duyurusu (GHSA-xq9m-mrj7-jv98) `kiali` araç setiyle ilgiliydi. İsteğe bağlı setlerin bazılarında yazan araçlar var.
 
 ### 7. Uçtan uca TLS
@@ -144,7 +147,7 @@ Bu belge, sunucunun varsayılan (upstream) hâliyle bizim kurulumumuz arasındak
 
 - **Varsayılan:** Kurulum için hazır bir test yok.
 - **Bizde:**
-  - `test/`: 3 kind kümesi, sahte MLOps iş yükleri ve iki LiteLLM (Docker'da ve küme içinde). **217 otomatik kontrol.**
+  - `test/`: 3 kind kümesi, sahte MLOps iş yükleri ve iki LiteLLM (Docker'da ve küme içinde). **250 otomatik kontrol.**
   - Yazma denemeleri, Secret/ConfigMap sızıntısı, RBAC, NetworkPolicy, LiteLLM izinleri ve Copilot'un kullandığı `/mcp` ucu kontrol ediliyor.
   - Gerçek bir modelle ve Copilot CLI ile uçtan uca deneme yapıldı.
   - Fable ile bağımsız saldırı testi yapıldı. Rapor ve düzeltmeler: [guvenlik-incelemesi.md](guvenlik-incelemesi.md).

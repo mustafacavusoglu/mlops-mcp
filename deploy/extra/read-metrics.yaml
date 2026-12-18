@@ -1,0 +1,23 @@
+# Metrics read access for the mlops-mcp reader. Apply it only in clusters where TOOLSETS contains
+# "observability/metrics":
+#   oc apply -f deploy/extra/read-metrics.yaml
+#
+# cluster-monitoring-view is OpenShift's built-in role for reading metrics through Thanos Querier
+# (cluster monitoring and user workload monitoring). It covers every namespace's metrics.
+# It has verbs like "create" on prometheuses/api: that is how Thanos authorizes an HTTP POST query,
+# it does not change anything in the cluster.
+# If you changed NAME/NAMESPACE in the template, change the ServiceAccount below too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mlops-mcp-read-metrics
+  labels:
+    app.kubernetes.io/part-of: mlops-mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-monitoring-view
+subjects:
+  - kind: ServiceAccount
+    name: mlops-mcp-reader
+    namespace: mlops-mcp

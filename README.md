@@ -51,6 +51,7 @@ Her kümede aynı kurulum vardır; her kümenin kendi reader token'ı olur. Kull
 - [Araçlar](#araçlar)
 - [Erişilebilen kaynaklar](#erişilebilen-kaynaklar)
   - [Yeni veya özel (custom) bir kaynak eklemek](#yeni-veya-özel-custom-bir-kaynak-eklemek)
+- [Metrikler (Thanos)](#metrikler-thanos)
 - [Kurulum (her küme için)](#kurulum-her-küme-için)
   - [İmaj ve iç registry (Nexus)](#i̇maj-ve-iç-registry-nexus)
 - [Token](#token)
@@ -72,6 +73,7 @@ Kurulumdan önce ve sonra bakılacaklar. Ayrıntılar bağlantılı bölümlerde
 
 - [ ] **Pod logları (KVKK):** `pods_log` açık. Loglarda kişisel veri olabiliyorsa `DISABLED_TOOLS` listesine `"pods_log"` ekleyin. → [Güvenlik notları](#güvenlik-notları-ve-sınırlar)
 - [ ] **Okuma kapsamı:** Okuma küme geneli. Yalnız belirli namespace'ler isteniyorsa ClusterRoleBinding yerine RoleBinding kullanın. → [Güvenlik notları](#güvenlik-notları-ve-sınırlar)
+- [ ] **Metrikler:** Thanos metrikleri hangi kümelerde açılacak? Açılacaksa `TOOLSETS` parametresini ayarlayın ve `deploy/extra/read-metrics.yaml` dosyasını uygulayın. → [Metrikler](#metrikler-thanos)
 - [ ] **Token süresi:** Varsayılan 90 gün. Yenileme takvime konmalı. → [Token](#token)
 
 **Her MCP kümesinde**
@@ -112,7 +114,7 @@ Birbirinden bağımsız katmanlar var. Biri hatalı olsa bile diğerleri yazmay�
 
 Sunucunun varsayılan hâlinde bu katmanların çoğu kapalı: yazma açık, kimlik doğrulama yok, Secret'lar okunabilir. Madde madde karşılaştırma: [docs/varsayilan-kurulumla-farklar.md](docs/varsayilan-kurulumla-farklar.md).
 
-Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (217 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
+Bu katmanlar kind üzerinde [test/e2e.py](test/e2e.py) ile doğrulandı (250 kontrol, bkz. [Yerel test](#yerel-test-kind--litellm-sahte-veri)). Bağımsız güvenlik incelemesi: [docs/guvenlik-incelemesi.md](docs/guvenlik-incelemesi.md).
 
 ## Neler yapılabilir
 
@@ -129,6 +131,11 @@ Ajan (veya sohbet eden kişi), doğal dille sorar; model aşağıdaki araçları
 | "Argo batch workflow'u neden başarısız oldu?" | `resources_get` (`argoproj.io/v1alpha1`, `Workflow`) → `pods_log` |
 | "PVC'ler dolu mu, hangi StorageClass'ta?" | `resources_list` (`PersistentVolumeClaim`) |
 | "prod ile uat'ta `fraud-detector` imajı aynı mı?" | `ocp_prod-resources_get` + `ocp_uat-resources_get` (`Deployment`), iki kümeyi karşılaştırır |
+| "credit-score modelinin son 1 saatteki p95 gecikmesi ve istek hızı ne?" * | `execute_range_query` (PromQL) |
+| "GPU kullanımı en yüksek model hangisi?" * | `list_metrics` → `execute_instant_query` |
+| "Şu an ateşlenen alarmlar neler?" * | `execute_instant_query` (`ALERTS{alertstate="firing"}`) |
+
+\* [Metrikler (Thanos)](#metrikler-thanos) açıksa.
 
 Yapılamayanlar: hiçbir şey oluşturulamaz, değiştirilemez, silinemez, ölçeklenemez veya yeniden başlatılamaz. Pod'a `exec` veya `port-forward` yapılamaz. Secret, ConfigMap, Route ve BuildConfig okunamaz. `watch` RBAC'ta verili ama MCP araçları akış (stream) tutmaz; her çağrı o anın görüntüsünü döner.
 
@@ -146,10 +153,18 @@ Salt-okunur modda kalan araçlar (`core` toolset'i):
 | `resources_list`, `resources_get` | Herhangi bir kaynak: Deployment, InferenceService, Route, PVC, ConfigMap … (Secret hariç) |
 | `api_resources_list` | Kümedeki kaynak türleri |
 
+İsteğe bağlı `observability/metrics` toolset'i (bkz. [Metrikler (Thanos)](#metrikler-thanos)):
+
+| Araç | Ne yapar |
+|---|---|
+| `execute_instant_query`, `execute_range_query` | PromQL sorgusu (anlık / zaman aralığı; aralık sonucu özet istatistik olarak döner) |
+| `list_metrics`, `get_label_names`, `get_label_values`, `get_series` | Hangi metrikler, label'lar ve seriler var |
+
 Kapalı olanlar:
 
-- **Yazan araçların hepsi** (`read_only` ile).
+- **Yazan araçların hepsi** (`read_only` ile). Metrik setindeki `create_silence`, `update_silence` ve `delete_silence` de bunlara dahil.
 - **`nodes_log` ve `nodes_stats_summary`.** Bu ikisi `nodes/proxy` yetkisi ister. Bu yetki kubelet üzerinden pod'larda komut çalıştırmaya kadar gider, bu yüzden hiç verilmiyor. Araçlar da `DISABLED_TOOLS` ile gizli.
+- **`get_alerts`, `get_silences`.** `ALERTMANAGER_URL` ister. Varsayılan olarak gizli. Ateşlenen alarmlar PromQL ile de görülebilir: `ALERTS{alertstate="firing"}`.
 - **`config`, `helm` ve diğer toolset'ler.** Gerekmediği için açılmadı. `helm_list` Secret okuduğu için `denied_resources` ile zaten çalışmaz.
 
 ## Erişilebilen kaynaklar
@@ -245,6 +260,46 @@ Ardından modele sorun ("prod'daki ModelDeployment'ları listele"). Model `resou
 - **Yetkiyi kaldırmak:** `oc delete -f deploy/extra/<dosya>.yaml` çalıştırın. Etkisi anında başlar, pod'u yeniden başlatmak gerekmez.
 
 Bu akış test ortamında da çalışıyor: sahte bir `ModelDeployment` CRD'si, `deploy/extra` dosyasıyla açılıyor ve `test/e2e.py` ile kontrol ediliyor.
+
+## Metrikler (Thanos)
+
+İsteğe bağlı. Açılan kümede model, kümenin **kendi Thanos Querier'ına** PromQL ile soru sorabilir. Bu Thanos, OpenShift'in izleme yığınıdır (`openshift-monitoring`). Hem küme metriklerini hem de user workload monitoring ile toplanan uygulama metriklerini (vLLM, KServe, kendi model metrikleriniz) kapsar. Kod gerekmez; sunucunun kendi `observability/metrics` toolset'i kullanılır.
+
+**Açmak için (o kümede):**
+
+1. Parametre dosyasına ekleyin, ardından template'i yeniden uygulayın:
+
+   ```dotenv
+   TOOLSETS='"core", "observability/metrics"'
+   # PROMETHEUS_URL varsayılanı: https://thanos-querier.openshift-monitoring.svc:9091
+   ```
+
+2. Reader'a metrik okuma yetkisi verin:
+
+   ```bash
+   oc apply -f deploy/extra/read-metrics.yaml   # reader → cluster-monitoring-view
+   ```
+
+3. LiteLLM tarafında bir şey yapmanız gerekmez. `deploy/litellm/mcp_servers.yaml` içindeki `allowed_tools` listesinde metrik araçları zaten var; toolset'i kapalı kümelerde bu satırların bir etkisi yok.
+
+**Nasıl çalışır:**
+
+- Sunucu Thanos'a **çağıranın token'ıyla** gider (`auth_mode = "header"`). Kümede çağıran LiteLLM'in reader token'ıdır. Thanos önündeki kube-rbac-proxy bu token'ın `cluster-monitoring-view` yetkisini kontrol eder. Yetkisi olmayan token 403 alır; bu testte doğrulandı.
+- TLS, OpenShift'in pod'a koyduğu service CA ile doğrulanır. Sertifika doğrulamasını kapatma seçeneği sunucuda yok.
+- `read_only` modunda susturma (silence) oluşturma, güncelleme ve silme araçları yüklenmez.
+- `guardrails = "all"` pahalı veya her şeyi tarayan sorguları reddeder. Örnekler:
+  - `{__name__=~".+"}` gibi tüm metrikleri tarayan sorgular,
+  - label seçicisi olmayan sorgular,
+  - çok yüksek kardinaliteli metrikler.
+
+  Model, sorguya label ekleyerek tekrar dener. Az değerli bir label üzerindeki geniş regex'e (`{model=~".*"}`) izin verilir; eşik `max_label_cardinality` = 500.
+
+**Bilmeniz gerekenler:**
+
+- **Kapsam:** `cluster-monitoring-view` kümedeki **tüm** namespace'lerin metriklerini okutur. Metriklerde parola bulunmaz, ama pod, namespace ve model adları ile trafik ve kaynak kullanımı görünür.
+- **`create` fiili:** Rolde `prometheuses/api` üzerinde `create` fiili görünür. Bu yalnız Thanos'un HTTP POST ile gelen sorguyu yetkilendirme biçimidir, kümede hiçbir şey oluşturmaz.
+- **Alertmanager:** `get_alerts` ve `get_silences` için `ALERTMANAGER_URL` ayarlanmalı ve bu iki araç `DISABLED_TOOLS` listesinden çıkarılmalı. Ayrıca Alertmanager okuma yetkisi gerekir. Bu yol test ortamında denenmedi.
+- **Merkezi Thanos:** Küme dışındaki merkezi bir Thanos (`PROMETHEUS_URL` ile verilen) reader token'ını tanımıyorsa çalışmaz. Sunucu yalnız iki şekilde kimlik gösterebiliyor: çağıranın token'ı veya kendi ServiceAccount'u. Her kümenin kendi `thanos-querier`'ını kullanmak en sorunsuz yol.
 
 ## Kurulum (her küme için)
 
@@ -652,7 +707,10 @@ Araç sayısı sınırı: VS Code istek başına en çok 128 aracı kabul eder. 
 | `NAME` | `mlops-mcp` | Tüm nesnelerin taban adı. Aynı namespace'te ikinci kurulum gerekirse değiştirin. |
 | `IMAGE` | `quay.io/containers/kubernetes_mcp_server@sha256:2435ff…83e0` | v0.2.0, digest ile sabit. Kapalı ağda iç registry yolu yazılır. |
 | `LITELLM_NAMESPACE` | `litellm` | Aynı kümedeki LiteLLM namespace'i (NetworkPolicy içeri alır). |
-| `DISABLED_TOOLS` | `"nodes_log", "nodes_stats_summary"` | Ek gizlenecek araçlar. Örnek: logları kapatmak için `"pods_log"` ekleyin. |
+| `TOOLSETS` | `"core"` | Açık toolset'ler. Metrikler için `"core", "observability/metrics"` (bkz. [Metrikler](#metrikler-thanos)). |
+| `PROMETHEUS_URL` | `https://thanos-querier.openshift-monitoring.svc:9091` | Metrik sorgularının gideceği Thanos/Prometheus adresi. |
+| `ALERTMANAGER_URL` | boş | `get_alerts`/`get_silences` için. Boşsa bu iki araç kullanılmaz. |
+| `DISABLED_TOOLS` | `"nodes_log", "nodes_stats_summary", "get_alerts", "get_silences"` | Ek gizlenecek araçlar. Örnek: logları kapatmak için `"pods_log"` ekleyin. |
 | `EXTRA_DENIED_RESOURCES` | ConfigMap, Route, BuildConfig | Secret'a (her zaman engelli) ek olarak sunucuda engellenen türler. Rol bunları zaten vermez; bu ikinci bir kilit. Boş bırakmak bu kilidi kaldırır. |
 | `LOG_LEVEL` | `5` | 5: her araç çağrısı loglanır (denetim izi). **7 ve üstünü kullanmayın**, header'lar (token) loglanır. |
 | `REPLICAS` | `1` | Sunucu stateless; 2+ sorunsuz çalışır. |
@@ -683,9 +741,10 @@ ConfigMap `mlops-mcp-config` içindedir. Değiştirdikten sonra `oc -n mlops-mcp
 | `tls_cert`, `tls_key`, `require_tls`, `tls_min_version` | service-ca sertifikası, `true`, `"1.2"` | Pod'a giden trafik de şifreli. TLS olmadan sunucu başlamaz. |
 | `stateless` | `true` | Oturum tutmaz: birden çok replika ve gateway arkası için uygun. |
 | `cluster_provider_strategy` | `"in-cluster"` | Bulunduğu kümeye bağlanır (kubeconfig yok, ek `context` parametresi yok). |
-| `toolsets` | `["core"]` | Yalnız pod/kaynak/event/node araçları. |
+| `toolsets` | `TOOLSETS` (varsayılan `["core"]`) | Yalnız pod/kaynak/event/node araçları; isteğe bağlı `observability/metrics`. |
 | `read_only` | `true` | Yalnız `readOnlyHint=true` araçlar kaydedilir. |
-| `disabled_tools` | `nodes_log`, `nodes_stats_summary` | `nodes/proxy` gerektiren araçlar. |
+| `disabled_tools` | `nodes_log`, `nodes_stats_summary`, `get_alerts`, `get_silences` | `nodes/proxy` gerektiren araçlar ve Alertmanager adresi olmadan çalışmayan araçlar. |
+| `[toolset_configs."observability/metrics"]` | `auth_mode = "header"`, `prometheus_url`, `alertmanager_url`, `guardrails = "all"` | Yalnız metrik toolset'i açıkken kullanılır. Thanos'a çağıranın token'ıyla gidilir, pahalı sorgular reddedilir. |
 | `denied_resources` | Secret + `EXTRA_DENIED_RESOURCES` (ConfigMap, Route, BuildConfig) | Sunucu seviyesinde engel; token ne olursa olsun geçerli. |
 | `require_oauth` | `true` | `Authorization: Bearer` yoksa 401. |
 | `skip_jwt_verification` | `true` | Token'ı sunucu yerelde doğrulamaz, Kubernetes API doğrular (TokenReview'e eşdeğer). OpenShift'in opak `sha256~` token'ları da çalışır. Açılışta bununla ilgili bir WARN logu beklenir. |
@@ -733,22 +792,28 @@ oc auth can-i list pods --as $SA -A                         # yes
 ./test/kind/up.sh       # kümeler + template + sahte veri + port-forward (localhost:18441-18443)
 ./test/litellm/up.sh    # LiteLLM v1.113.5 + Postgres, 3 MCP sunucusu kayıtlı (127.0.0.1:14000)
 ./test/kind/litellm-incluster.sh   # isteğe bağlı: mlops-apps içinde LiteLLM + deploy/litellm/apply.sh
-python3 test/e2e.py     # 217 kontrol (+1: --llm)
+python3 test/e2e.py     # 250 kontrol (+1: --llm)
 ```
 
 `e2e.py` neleri kontrol eder:
 
 - Token olmadan, boş token ile ve sahte token ile istekler reddedilir.
-- Yazan 8 aracın hiçbiri çağrılamaz; bu, **cluster-admin token'ıyla gelen istek için de** geçerli.
+- Yazan 11 aracın hiçbiri çağrılamaz; bu, **cluster-admin token'ıyla gelen istek için de** geçerli. Susturma araçları da bunlara dahil.
 - Secret ve ConfigMap okuması reddedilir, değerleri hiçbir çıktıda görünmez.
 - Okuma araçları sahte veride doğru sonuç döner: pod, log, event, node ve `deploy/extra` ile açılan özel bir kaynak (CRD).
 - Reader kimliği 24 `can-i` sorgusundan geçer. Örneğin `exec`, `portforward`, `nodes/proxy`, `serviceaccounts/token`, `impersonate`, ConfigMap, Route ve BuildConfig yetkileri yok.
 - Başka namespace'teki bir pod MCP portuna erişemez (NetworkPolicy).
+- Metrikler (`ocp-prod`): Test ortamında Thanos'un yerine kube-rbac-proxy arkasında bir Prometheus ve sahte model metrikleri var.
+  - Reader token'ıyla PromQL çalışır.
+  - `cluster-monitoring-view` yetkisi olmayan token 403 alır.
+  - Sahte token reddedilir.
+  - Güvenlik sınırları (guardrails) her şeyi tarayan sorguları reddeder.
+  - Metrik toolset'i kapalı kümelerde (`ocp-uat`, `ocp-dev`) metrik araçları görünmez.
 - `mlops-apps` içindeki LiteLLM üzerinden (`deploy/litellm/apply.sh` ile bağlanmış, Copilot'un kullandığı `/mcp` ucu):
-  - 3 kümenin 36 aracı önekli görünür (`ocp_prod-pods_log` …), her kümeye çağrı gider.
+  - 3 kümenin 42 aracı önekli görünür (`ocp_prod-pods_log` …), her kümeye çağrı gider. PromQL sorgusu da LiteLLM üzerinden çalışır.
   - Secret reddedilir, LiteLLM anahtarı olmayan istek reddedilir.
 - Docker'daki LiteLLM üzerinden:
-  - 3 küme ve 36 araç görünür, yalnız okuma araçları.
+  - 3 küme görünür, yalnız okuma araçları.
   - Yalnız prod yetkili anahtar dev'e erişemez.
   - Yetkisiz anahtar hiçbir sunucuya erişemez.
 

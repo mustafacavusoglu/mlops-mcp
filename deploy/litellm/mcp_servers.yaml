@@ -31,6 +31,13 @@ mcp_servers:
       - pods_top
       - resources_list
       - resources_get
+      # observability/metrics (only where TOOLSETS enables it; harmless elsewhere)
+      - list_metrics
+      - execute_instant_query
+      - execute_range_query
+      - get_label_names
+      - get_label_values
+      - get_series
 
   ocp_prod2:
     url: https://mlops-mcp-mlops-mcp.apps.prod2.example.internal/mcp

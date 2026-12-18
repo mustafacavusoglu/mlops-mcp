@@ -9,7 +9,9 @@ mcp_servers:
     auth_value: os.environ/MCP_TOKEN_OCP_PROD
     access_groups: [openshift_readonly]
     allowed_tools: &read_tools [api_resources_list, events_list, namespaces_list, projects_list, nodes_top, pods_list,
-                                pods_list_in_namespace, pods_get, pods_log, pods_top, resources_list, resources_get]
+                                pods_list_in_namespace, pods_get, pods_log, pods_top, resources_list, resources_get,
+                                list_metrics, execute_instant_query, execute_range_query, get_label_names,
+                                get_label_values, get_series]
   ocp_uat:
     url: https://ocp-uat-control-plane:30443/mcp
     transport: http
